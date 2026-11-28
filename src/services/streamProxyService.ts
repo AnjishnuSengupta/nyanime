@@ -49,9 +49,20 @@ function toHeadersParam(headers?: Record<string, string>): string {
 }
 
 
+function isAlreadyProxiedOrInternal(url: string): boolean {
+  return (
+    url.includes('/stream?url=') ||
+    url.includes('/api/torrent-stream') ||
+    url.includes('/torrent-stream')
+  );
+}
+
 function toSameOriginProxyUrl(streamUrl: string, headers?: Record<string, string>): string {
+  if (isAlreadyProxiedOrInternal(streamUrl)) return streamUrl;
   const headersB64 = toHeadersParam(headers);
-  const baseUrl = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? '' : 'https://backend.nyanime.qzz.io');
+  const isLocalHost = typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+  const baseUrl = import.meta.env.VITE_API_URL || ((import.meta.env.DEV || isLocalHost) ? '' : 'https://backend.nyanime.qzz.io');
   const normalizedBase = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
   return `${normalizedBase}/stream?url=${encodeURIComponent(streamUrl)}${headersB64 ? `&h=${headersB64}` : ''}`;
 }
@@ -130,6 +141,9 @@ export async function getProxiedStreamUrl(
   streamUrl: string,
   headers?: Record<string, string>
 ): Promise<string> {
+  if (isAlreadyProxiedOrInternal(streamUrl)) {
+    return streamUrl;
+  }
   const hasServerProxy = await probeStreamEndpoint();
   if (hasServerProxy) {
     return toSameOriginProxyUrl(streamUrl, headers);
@@ -155,6 +169,9 @@ export function getProxiedStreamUrlSync(
   streamUrl: string,
   headers?: Record<string, string>
 ): string {
+  if (isAlreadyProxiedOrInternal(streamUrl)) {
+    return streamUrl;
+  }
   // Start probe if not already done
   if (isStaticHost === null && !probePromise) {
     void probeStreamEndpoint();

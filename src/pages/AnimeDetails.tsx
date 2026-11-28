@@ -43,9 +43,10 @@ const AnimeDetails = () => {
 
 
   useEffect(() => {
-    const savedComments = localStorage.getItem(`anime_comments_${animeId}`);
-    if (savedComments) {
-      setAnimeComments(JSON.parse(savedComments));
+    // Legacy localStorage comment migration: clear stale data if present
+    const key = `anime_comments_${animeId}`;
+    if (localStorage.getItem(key)) {
+      localStorage.removeItem(key);
     }
     
     if (anime) {
@@ -144,7 +145,12 @@ const AnimeDetails = () => {
   }, [anime, animeId, id]);
 
   const handleAddToWatchlist = async () => {
-    const user = JSON.parse(localStorage.getItem('user') || '{}');
+    let user: { id?: string } = {};
+    try {
+      user = JSON.parse(localStorage.getItem('user') || '{}') as { id?: string };
+    } catch {
+      user = {};
+    }
     if (!user?.id) {
       toast({
         title: "Login Required",

@@ -396,8 +396,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (!data || typeof data !== 'object') return;
       const payload = data as { type?: string; event?: string; currentTime?: number; duration?: number; [k: string]: unknown };
 
-      // HLS fatal error from inner HLS.js instance
+      // HLS fatal error from inner HLS.js instance — only trust same-origin messages
       if (payload.type === 'HLS_FATAL') {
+        if (event.origin !== window.location.origin || event.source !== window) return;
         // Reset HLS active flag so handleSourceError isn't suppressed
         hlsActiveRef.current = false;
         // Clean up broken HLS instance
@@ -410,12 +411,24 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
         return;
       }
 
-      // MegaPlay / megacloud postMessage events
+      // MegaPlay / megacloud postMessage events — verify origin matches active embed
       if (currentSource?.type === 'embed') {
+        const embedSrc = currentSource.embedUrl || currentSource.url;
+        if (!embedSrc) return;
+        try {
+          const expectedOrigin = new URL(embedSrc, window.location.origin).origin;
+          if (event.origin !== expectedOrigin) return;
+        } catch {
+          return;
+        }
         try {
           const msg = typeof event.data === 'string' ? JSON.parse(event.data) : event.data as Record<string, unknown>;
           if (msg.type === 'watching-log' && onTimeUpdate) {
-            onTimeUpdate(Number(msg.currentTime ?? 0), Number(msg.duration ?? 0));
+            const ct = Number(msg.currentTime ?? 0);
+            const dur = Number(msg.duration ?? 0);
+            if (Number.isFinite(ct) && ct >= 0 && Number.isFinite(dur) && dur >= 0) {
+              onTimeUpdate(ct, dur);
+            }
           }
           if (msg.event === 'complete' && onNextEpisode && episodeNumber < totalEpisodes) {
             onNextEpisode();
@@ -571,7 +584,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // Get proxied subtitle URL - must be before early returns
   const getProxiedSubtitleUrl = useCallback((url: string) => {
-    if (url.includes('/torrent-subtitle')) return url;
+    if (url.includes('/torrent-subtitle') || url.includes('/stream?url=')) return url;
     // Keep subtitles same-origin to avoid cross-origin frame restrictions.
     return getSameOriginProxiedStreamUrl(url, currentSource?.headers || {});
   }, [currentSource]);
@@ -591,12 +604,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (getProxyUrl) return getProxyUrl();
     let url = rawStreamUrl;
     
-    // If the backend returns a relative URL (e.g. /api/torrent-stream?magnet=...)
-    // we must prepend VITE_API_URL so it routes to the backend correctly,
-    // since the frontend is now hosted on a separate domain (Cloudflare Pages).
+    // If the backend returns a relative URL (e.g. /api/torrent-stream?magnet=... or /stream?url=...)
+    // prepend VITE_API_URL when hosted separately from the backend.
     if (url && url.startsWith('/')) {
-      const baseUrl = import.meta.env.VITE_API_URL || 'https://backend.nyanime.qzz.io';
-      url = `${baseUrl.replace(/\/$/, '')}${url}`;
+      const isLocal = typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+      const baseUrl = import.meta.env.VITE_API_URL || ((import.meta.env.DEV || isLocal) ? '' : 'https://backend.nyanime.qzz.io');
+      url = baseUrl ? `${baseUrl.replace(/\/$/, '')}${url}` : url;
+    }
+
+    if (url && (url.includes('/stream?url=') || url.includes('/api/torrent-stream') || url.includes('/torrent-stream'))) {
+      return url;
     }
 
     if (url && url.startsWith('http')) {
@@ -772,7 +790,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   hlsActiveRef.current = false;
                   
                   console.error('[HLS.js] All direct playback methods exhausted');
-                  window.postMessage({ type: 'HLS_FATAL', details: d.details }, '*');
+                  window.postMessage({ type: 'HLS_FATAL', details: d.details }, window.location.origin);
                 }
               });
               
@@ -794,19 +812,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
             hlsActiveRef.current = false;
             handleSourceError();
             return;
-            
-            // Phase 4: No embed fallback. Nothing left.
-            console.error('[HLS.js] All proxy attempts failed and no re-fetch available. Exhausted.');
-            window.postMessage({ type: 'HLS_FATAL', details: data.details }, '*');
-            return;
-            console.error('[HLS.js] All playback methods exhausted');
-            window.postMessage({ type: 'HLS_FATAL', details: data.details }, '*');
-            return;
           }
           
           if (fatalRecoveryAttempts > 2) { // Fail faster to next provider (2 instead of 3)
             console.error('[HLS.js] Max recovery attempts reached, giving up');
-            window.postMessage({ type: 'HLS_FATAL', details: data.details }, '*');
+            window.postMessage({ type: 'HLS_FATAL', details: data.details }, window.location.origin);
             return;
           }
           
@@ -815,7 +825,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
           // data will be fetched again. Give up after 1 attempt.
           if (data.details === 'fragParsingError' && fragParsingFatals > 0) { // Fail faster (0 instead of 1)
             console.error('[HLS.js] Persistent fragParsingError — segments are unparseable, switching source');
-            window.postMessage({ type: 'HLS_FATAL', details: data.details }, '*');
+            window.postMessage({ type: 'HLS_FATAL', details: data.details }, window.location.origin);
             return;
           }
           
@@ -826,7 +836,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
             console.log('[HLS.js] Attempting media recovery...');
             hls.recoverMediaError();
           } else {
-            window.postMessage({ type: 'HLS_FATAL', details: data.details }, '*');
+            window.postMessage({ type: 'HLS_FATAL', details: data.details }, window.location.origin);
           }
 
         }

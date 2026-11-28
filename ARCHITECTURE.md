@@ -1,35 +1,35 @@
 # NyAnime — Architecture
 
-> Last updated: March 2026
+> Last updated: November 2026 · v3.0.0
 
 ## Overview
 
-NyAnime is a self-hosted anime streaming frontend that uses an **Allanime-first resolver** (via internal `/aniwatch` handlers) for search, episodes, and stream sources. If Allanime is unavailable or returns empty/invalid results, NyAnime falls back to the **Consumet provider chain**. The frontend is a React SPA; video playback goes through a stream proxy layer to handle CORS and CDN token validation.
+NyAnime is a self-hosted anime streaming frontend backed by a **tiered multi-provider stream resolver**. The Express backend tries up to 10 independent scraping providers in parallel tiers, returning the first successful stream. The frontend is a React SPA; video playback is routed through a same-origin stream proxy to handle CORS and CDN token validation.
 
 ```
-┌──────────────────────────────────────────────────────────────┐
-│                       USER BROWSER                           │
-│                                                              │
-│   React SPA  ──API──▶  /aniwatch?action=... (allanime first)│
-│          │               └─ fallback: consumet providers     │
-│   HLS.js     ──HLS──▶  /stream?url=...       (same origin)  │
-│                                                              │
-│   Firebase Auth + Firestore (user data, watch history)       │
-└──────────────────────────────────────────────────────────────┘
-                 │                      │
-                 ▼                      ▼
-┌────────────────────────┐    ┌──────────────────────┐
-│   server.js (Render)   │    │   MegaCloud CDN      │
-│   ├─ provider fallback │    │   (video segments)   │
-│   ├─ /aniwatch handler │    │                      │
-│   └─ /stream proxy     │──▶│   Proxied via        │
-│                        │    │   /stream endpoint   │
-└───────────┬────────────┘    └──────────────────────┘
-            │ fallback providers
-            ▼
-   ┌──────────────────┐
-   │ Consumet sources │
-   └──────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│                        USER BROWSER                             │
+│                                                                 │
+│   React SPA ──API──▶  /api/anime/*  /api/stream/sources        │
+│          │             └─ Tiered provider resolution (server)   │
+│   HLS.js ──HLS──▶  /stream?url=...        (same-origin proxy)  │
+│                                                                 │
+│   Firebase Auth + Firestore (user data, watch history, likes)  │
+└─────────────────────────────────────────────────────────────────┘
+                 │                       │
+                 ▼                       ▼
+┌──────────────────────────┐   ┌──────────────────────┐
+│   server.js (Render)     │   │   CDN endpoints       │
+│   ├─ Tier-1 providers    │   │   (HLS video segs)    │
+│   │   zokoanime / shiro  │   │                       │
+│   │   hianime / shonen   │──▶│   Proxied via         │
+│   │   animetvplus        │   │   /stream endpoint    │
+│   ├─ Tier-2 providers    │   └──────────────────────┘
+│   │   animeheaven/vidsrc │
+│   ├─ /stream HLS proxy   │
+│   ├─ Firebase Admin SDK  │
+│   └─ ny-cli sync API     │
+└──────────────────────────┘
 ```
 
 ---
@@ -38,28 +38,26 @@ NyAnime is a self-hosted anime streaming frontend that uses an **Allanime-first 
 
 | Platform | Role | Config |
 |----------|------|--------|
-| **Render** (primary) | Express server: static files + fallback API + stream proxy | `server.js`, auto-deploy from `main` |
-| **Vercel** (alternative) | Static hosting + serverless functions | `api/aniwatch.ts`, `api/stream.ts` |
-| **Cloudflare Pages** (alternative) | Pages + Functions | `functions/aniwatch.ts`, `functions/stream.ts` |
-| **Netlify** (alternative) | Static hosting + serverless functions | `netlify/functions/aniwatch.ts`, `netlify/functions/stream.ts`, `netlify.toml` |
+| **Render** (primary) | Express server: static files + provider API + stream proxy + Firebase Admin | `server.js`, `render.yaml` |
+| **Cloudflare Pages** (recommended alt) | Static frontend + Pages Functions | `functions/aniwatch.ts`, `functions/stream.ts`, `wrangler.toml` |
+| **Vercel** (alternative) | Static hosting + serverless functions | `api/aniwatch.ts`, `api/stream.ts`, `vercel.json` |
+| **Netlify** (alternative) | Static hosting + serverless functions | `netlify/functions/`, `netlify.toml` |
 | **Vite dev server** | Local development with proxy | `vite.config.ts` proxy rules |
 
+### Key Environment Variables
 
-All four platforms share the same adapter behavior via `/aniwatch` handlers: Allanime-first resolution with Consumet provider fallback.
-
-### Required Environment Variables for Non-Render Platforms
-
-MegaCloud CDN blocks datacenter IPs (AWS/Cloudflare/etc.) used by serverless platforms. The Render backend works because it uses raw `http.request()` which avoids bot-detection headers. Non-Render deployments must route streaming through Render.
-
-| Variable | Set On | Purpose |
-|----------|--------|---------|
-| `RENDER_STREAM_PROXY` | Vercel, Cloudflare, Netlify | Server-side: URL of your Render deployment (e.g., `https://nyanime.onrender.com`). The serverless functions use this as the **primary** streaming path. |
-
-**Example setup for Vercel / Netlify / Cloudflare:**
-```bash
-# In dashboard → Settings → Environment Variables
-RENDER_STREAM_PROXY=https://your-app.onrender.com
-```
+| Variable | Used On | Purpose |
+|----------|---------|---------|
+| `VITE_FIREBASE_API_KEY` | Frontend | Firebase project API key |
+| `VITE_FIREBASE_AUTH_DOMAIN` | Frontend | Firebase auth domain |
+| `VITE_FIREBASE_PROJECT_ID` | Frontend | Firebase project ID |
+| `VITE_FIREBASE_APP_ID` | Frontend | Firebase app ID |
+| `VITE_API_URL` | Frontend (CF/Vercel) | Backend URL (e.g. `https://nyanime.onrender.com`) |
+| `VITE_STREAM_PROXY_URL` | Frontend (CF/Vercel) | Same as `VITE_API_URL` |
+| `FIREBASE_SERVICE_ACCOUNT` | Server (`server.js`) | Firebase Admin JSON (stringified) |
+| `JIMAKU_API_TOKEN` | Server | jimaku.cc subtitle API token |
+| `RENDER_STREAM_PROXY` | Cloudflare/Vercel Functions | Render backend URL for stream proxying |
+| `VITE_YOUTUBE_API_KEY` | Frontend | YouTube Data API v3 (trailers, optional) |
 
 ---
 
@@ -70,123 +68,174 @@ RENDER_STREAM_PROXY=https://your-app.onrender.com
 Runs on Render. Responsibilities:
 
 - **Static file serving** — serves the Vite-built `dist/` folder
-- **`/aniwatch` resolver API handler** — Allanime-first resolution with provider-chain fallback
-- **`/stream` proxy** — proxies M3U8 playlists and video segments to bypass CORS; rewrites M3U8 URLs so all segment requests also go through the proxy
-- **Provider health endpoint** — runtime health checks for fallback provider chain
-- **Firebase Admin** — server-side user data operations
+- **`/api/anime/*` endpoints** — anime search, info, episodes via Jikan/AniList/AniWatch APIs
+- **`/api/stream/sources`** — calls the tiered provider resolver, returns stream URLs + subtitles
+- **`/stream` proxy** — proxies M3U8 playlists and video segments; rewrites M3U8 so all segment requests also route through the proxy
+- **Firebase Admin** — CLI sync (`/api/cli/sync-watch`, `/api/cli/history`), server-side user data
+- **ny-cli integration** — authentication via Firebase ID token; writes to the same `users/{uid}.history` Firestore field the web app uses
 
-### 2. Stream Proxy (`/stream` endpoint)
+### 2. Tiered Provider System (`server/providers/`)
 
-The stream proxy is the most complex part of the server. It uses **Node.js `http`/`https` modules directly** (not `fetch`/`undici`) to avoid automatic `Sec-Fetch-*` headers that CDN WAFs flag as bot traffic.
+The core of stream resolution. `server/providers/index.js` runs providers in concurrent tiers — if Tier 1 providers all fail, Tier 2 runs:
+
+| Provider | File | Type | Notes |
+|----------|------|------|-------|
+| **ZokoAnime** | `zokoanime.js` | Tier 1 HLS | Direct scrape |
+| **Shiro** (anv.to) | `shiro.js` | Tier 1 HLS | Direct scrape |
+| **HiAnime.at** | `hianime.js` | Tier 1 HLS | Ported from ny-cli |
+| **Shonen.to** | `shonen.js` | Tier 1 HLS | Direct scrape |
+| **AniTVPlus** (UQLoad) | `animetvplus.js` | Tier 1 HLS | UQLoad embed resolver |
+| **AnimeHeaven** | `animeheaven.js` | Tier 2 MP4 | Direct MP4 links |
+| **VidSrc** | `vidsrc.js` | Tier 2 Embed | iframe embed, ported from ny-cli |
+
+Supporting modules:
+- **`http.js`** — SSRF-safe DoH-based HTTP helper with XOR/DeanEdwards JS decoders for obfuscated sources
+- **`match.js`** — fuzzy title/season/year/episode scoring engine used by all providers
+- **`index.js`** — provider orchestrator; runs Tier 1 concurrently, falls back to Tier 2 on unanimous failure
+
+### 3. SSRF Guard (`server/utils/ssrfGuard.js`)
+
+All outbound HTTP requests from providers pass through `ssrfGuard.js` before dispatch:
+
+- Blocks requests to private IP ranges (RFC 1918, loopback, link-local)
+- Blocks cloud IMDS endpoints (169.254.169.254, fd00:ec2::254, etc.)
+- Sanitizes request headers (strips `x-forwarded-for`, `x-real-ip` injection)
+- DNS-rebinding protection via post-resolution IP validation
+
+### 4. Stream Proxy (`/stream` endpoint)
+
+Uses **Node.js `http`/`https` modules directly** (not `fetch`/`undici`) to avoid automatic `Sec-Fetch-*` headers that CDN WAFs flag as bot traffic.
 
 Flow for an M3U8 request:
 ```
 Browser → /stream?url=<cdn_m3u8>&h=<base64_headers>
   → server.js builds browser-like headers
-  → proxyRequest() via http/https.request()
-  → If 200: read M3U8 text, rewrite segment URLs to also go through /stream
+  → proxyRequest() via http/https.request() (via ssrfGuard)
+  → If 200: read M3U8 text, rewrite segment URLs → /stream
   → Return rewritten M3U8 to browser
   → HLS.js fetches each segment via /stream?url=<segment_url>
   → Video plays with adaptive quality
 ```
 
-**CDN resilience features:**
-- **Referer rotation** — tries multiple referer values (megacloud.blog, megacloud.tv, hianime.to, etc.) if the initial request fails
-- **Delayed retry for rate-limiting** — when CDN returns 400/403 on M3U8, waits 3s then 5s with alternate User-Agent strings before giving up
-- **HTML detection** — catches CDN error pages served with 200 OK and retries with different headers
+CDN resilience:
+- **Referer rotation** — tries multiple referer values on 400/403
+- **Delayed retry** — waits 3s then 5s with alternate User-Agent before giving up
+- **HTML detection** — catches CDN error pages served with 200 OK and retries
 
-### 3. Source Extraction (Allanime primary, Consumet fallback)
+### 5. Frontend Service Layer (`src/services/`)
 
-When the client requests streaming sources for an episode:
+| File | Purpose |
+|------|---------|
+| `aniwatchApiService.ts` | Unified API client: search, anime info, episodes, stream sources. `SimpleCache` with TTL; AbortSignal forwarding |
+| `firebaseAuthService.ts` | Firebase Auth wrapper (email/password + Google OAuth). Manages `users/{uid}` in Firestore |
+| `commentService.ts` | Firestore comment CRUD + real-time `onSnapshot` listeners. `toggleLike` using `arrayUnion`/`arrayRemove` |
+| `animeService.ts` | Jikan API wrapper for anime metadata |
+| `animeDataService.ts` | Supplementary Firestore read operations |
+| `streamProxyService.ts` | Builds same-origin `/stream?url=...&h=...` proxy URLs |
+| `animeAvatarService.ts` | MAL character image URL cache for review/comment avatars |
+| `characterService.ts` | Anime character data via Jikan |
 
-1. **Allanime-first path** — `/aniwatch?action=sources` resolves Allanime source URLs first.
-2. **Fallback provider chain** — if Allanime fails/returns no usable sources, `/aniwatch` tries configured Consumet providers.
-3. **Track normalization** — subtitle tracks are normalized and English preference is applied before returning sources to the player
-4. **Client disconnect detection** — source-fetch cancellation propagates via AbortSignal to prevent stale processing
-
-### 4. Frontend Service Layer (`aniwatchApiService.ts`)
-
-Handles all API communication from the browser:
-
-- **Unified `/aniwatch` integration** — search/info/episodes/sources are fetched from a single adapter surface
-- **Allanime-first + Consumet fallback** — server-side resolver order keeps frontend behavior stable across runtimes
-- **Response caching** — `SimpleCache` with TTL-based expiration; `cache.delete()` for cache-busting on retries
-- **AbortSignal forwarding** — caller's AbortSignal is wired into the internal AbortController; when the caller aborts (e.g., episode changed), the in-flight fetch is cancelled and `AbortError` is re-thrown (not swallowed)
-- **Season-safe selection** — explicit season markers are prioritized to avoid overlapping multi-season titles resolving to season 1
-
-### 5. AnimePlayer (`AnimePlayer.tsx`)
+### 6. AnimePlayer (`src/components/AnimePlayer.tsx`)
 
 Orchestrates episode loading:
 
-- **AbortController per episode** — when the episode changes, the previous in-flight source fetch is immediately aborted via `abortRef`
-- **Stale source clearing** — `setSources([])` on episode change prevents the VideoPlayer from playing old sources while new ones load
-- **Source re-fetch mechanism** — if `VideoPlayer` reports all proxy attempts failed (`onSourcesFailed`), AnimePlayer re-fetches sources with cache busting (up to 2 retries), getting fresh CDN tokens from a new server-side extraction
+- **AbortController per episode** — previous in-flight source fetch is aborted immediately on episode change via `abortRef`
+- **Stale source clearing** — `setSources([])` on episode change prevents playing old sources while new ones load
+- **Source re-fetch** — if `VideoPlayer` reports all proxy attempts failed (`onSourcesFailed`), AnimePlayer re-fetches with cache-busting (up to 2 retries)
 
-### 6. VideoPlayer (`VideoPlayer.tsx`)
+### 7. VideoPlayer (`src/components/VideoPlayer.tsx`)
 
-~1115 lines. Handles HLS playback with extensive error recovery:
+HLS.js player with multi-phase error recovery:
 
-**HLS.js error recovery phases:**
-1. **Phase 1: Delayed retry** — on `manifestLoadError`, waits 5s then 10s between `startLoad()` cycles (CDN rate limits are time-based). Timer IDs are tracked via `retryTimerRef` and cleaned up on unmount/source-change.
-2. **Phase 2: Direct CDN** — bypasses the proxy and tries the raw CDN URL directly (usually fails due to CORS, but worth attempting)
-3. **Phase 3: Source re-fetch** — calls `onSourcesFailed()` to trigger AnimePlayer's re-extraction with fresh CDN tokens
-4. **Phase 4: Embed iframe fallback** — renders the MegaCloud embed player in an iframe as last resort
+| Phase | Mechanism |
+|-------|-----------|
+| **1 — Delayed retry** | On `manifestLoadError`, waits 5s then 10s, calls `startLoad()` (CDN rate limits are time-based) |
+| **2 — Direct CDN** | Bypasses proxy, tries raw CDN URL (usually fails CORS, worth attempting) |
+| **3 — Source re-fetch** | Calls `onSourcesFailed()` → AnimePlayer re-extracts with fresh CDN tokens |
+| **4 — Embed fallback** | Renders MegaCloud embed iframe as last resort |
 
-**Other features:**
-- Skip intro/outro buttons using API-provided timestamps
-- Subtitle rendering with language selection
-- Episode navigation controls
-- Resume playback from saved position
-- `fragParsingError` detection — gives up faster when segments are unparseable (HTML error pages)
+Additional features: skip intro/outro buttons, subtitle rendering + language selection, episode navigation, resume playback, `fragParsingError` early exit.
+
+### 8. Firebase / Firestore
+
+#### Rules (`firestore.rules`)
+
+- **`/users/{userId}`** — read/write only by the owning user (`request.auth.uid == userId`). Firebase Admin SDK in `server.js` bypasses rules.
+- **`/comments/{animeId}/items/{commentId}`** — public read; authenticated create (validates `userId`, `username`, `text` length 1–2000, `likes` empty on create); delete by own author; update **only** allows toggling `likes` by exactly ±1 of the caller's own UID.
+
+#### Schema
+
+```
+users/{uid}
+  id:        string         # equals uid
+  username:  string
+  email:     string
+  avatar:    string | null  # MAL CDN URL
+  createdAt: timestamp | string
+  watchlist: array<{animeId: number, addedAt: timestamp}>
+  history:   array<{animeId: number, episodeId: number, progress: number, timestamp: number, lastWatched: timestamp, animeSlug?: string, animeTitle?: string}>
+  favorites: array<{animeId: number, addedAt: timestamp}>
+
+comments/{animeId}/items/{commentId}
+  userId:          string    # creator's uid
+  username:        string
+  avatar:          string | null
+  text:            string    # 1–2000 chars
+  createdAt:       timestamp
+  likes:           array<string>   # uids who liked
+  parentCommentId: string | null   # null = top-level, string = reply
+```
+
+#### Indexes (`firestore.indexes.json`)
+
+| Collection | Fields | Scope |
+|------------|--------|-------|
+| `items` | `parentCommentId ASC`, `createdAt DESC` | COLLECTION |
+| `items` | `parentCommentId ASC`, `createdAt ASC` | COLLECTION |
 
 ---
 
 ## Rapid Episode Change Handling
 
-Rapidly clicking through episodes was causing API failures because:
-1. Old 60-second source fetches continued running while new ones started
-2. The server kept processing extractors for abandoned requests
-3. Multiple concurrent extractor requests piled up
-4. Stale responses arrived after new episodes loaded, confusing state
-
-**Solution — three-layer cancellation:**
+Rapidly clicking episodes was causing API failures (stale responses, concurrent extractors). **Solution — three-layer cancellation:**
 
 | Layer | Mechanism |
 |-------|-----------|
-| **AnimePlayer** (React) | `AbortController` ref — previous fetch aborted on episode change, sources cleared immediately |
-| **aniwatchApiService** (fetch) | External `AbortSignal` forwarded to internal controller; `AbortError` re-thrown (not swallowed as timeout) |
-| **server.js** (Express) | `req.socket.destroyed` check at start of each extractor loop iteration — stops processing when client disconnects |
+| **AnimePlayer** (React) | `AbortController` ref — previous fetch aborted, `setSources([])` on episode change |
+| **aniwatchApiService** (fetch) | External `AbortSignal` forwarded to internal controller; `AbortError` re-thrown, not swallowed |
+| **server.js** (Express) | `req.socket.destroyed` check at start of each provider loop — stops processing when client disconnects |
 
 ---
 
 ## Data Flow
 
-### Searching
-```
-SearchBar → aniwatchApiService.searchAnime()
-  → `/aniwatch?action=search&q=...` (Allanime first)
-  → if needed, fallback Consumet provider chain
-  → returns merged anime candidates with stable IDs
-```
-
 ### Watching an Episode
 ```
-AnimeDetails page stores resolved episode IDs from service layer
-  → User clicks episode
-  → VideoPage renders AnimePlayer with aniwatchEpisodeId
-  → AnimePlayer calls getStreamingSources(episodeId, audioType)
-  → /aniwatch resolves Allanime sources first
-  → If unavailable, fallback providers return M3U8 URL + headers + subtitles
+User clicks episode
+  → VideoPage renders AnimePlayer with animeId + episodeId
+  → AnimePlayer → GET /api/stream/sources?animeId=...&ep=...
+  → server.js → server/providers/index.js (tiered resolver)
+      Tier 1: zokoanime / shiro / hianime / shonen / animetvplus (concurrent)
+      Tier 2 (if Tier 1 fails): animeheaven / vidsrc
+  → Returns {url, headers, subtitles}
   → VideoPlayer builds proxy URL: /stream?url=<m3u8>&h=<base64_headers>
-  → HLS.js loads proxied M3U8, all segments also proxied
-  → Video plays with adaptive quality
+  → HLS.js loads proxied M3U8, segments also proxied
+  → Video plays
 ```
 
-### Authentication
+### Authentication & Sync
 ```
 SignIn/SignUp → firebaseAuthService → Firebase Auth (email/password, Google)
-  → Firestore stores: watch history, favorites, avatar, settings
-  → Real-time sync across devices via Firestore listeners
+  → Firestore users/{uid}: watchlist, history, favorites, avatar
+  → ny-cli sync: POST /api/cli/sync-watch (Bearer token) → same history field
+  → Real-time sync across devices via onSnapshot listeners
+```
+
+### Comments
+```
+User posts comment → commentService.addComment() → Firestore create (rules validate)
+User likes comment → commentService.toggleLike() → Firestore update (rules enforce ±1 own uid only)
+Page loads → subscribeToComments(animeId) → onSnapshot real-time listener
 ```
 
 ---
@@ -199,11 +248,12 @@ SignIn/SignUp → firebaseAuthService → Firebase Auth (email/password, Google)
 | UI | Tailwind CSS, shadcn/ui (Radix primitives) |
 | Video | HLS.js (adaptive streaming) |
 | State | TanStack Query (data fetching/caching) |
-| Routing | React Router |
-| Auth | Firebase Auth + Firestore |
-| Scraping | Allanime-first adapter + Consumet fallback provider adapters |
-| Server | Express 5, Node.js |
-| Hosting | Render (primary), Vercel / Cloudflare (alternative) |
+| Routing | React Router 7 |
+| Auth | Firebase Auth 12 (email + Google OAuth) |
+| Database | Cloud Firestore (comments, user data, history) |
+| Server | Express 5, Node.js ≥22 |
+| Security | Helmet CSP, SSRF guard, rate limiting, error sanitization |
+| Hosting | Render (primary), Cloudflare Pages / Vercel / Netlify (alternative) |
 
 ---
 
@@ -211,45 +261,92 @@ SignIn/SignUp → firebaseAuthService → Firebase Auth (email/password, Google)
 
 ```
 nyanime/
-├── server.js                   # Express server (Render deployment)
-├── vite.config.ts              # Vite config with dev proxy + /aniwatch adapter middleware
+├── server.js                    # Express server (Render deployment)
+├── vite.config.ts               # Vite config + dev proxy
+├── firestore.rules              # Firestore security rules (deployed via CLI)
+├── firestore.indexes.json       # Firestore composite indexes
+├── firebase.json                # Firebase CLI config
+├── trackers.json                # BitTorrent tracker list (WebTorrent)
 ├── api/
-│   ├── aniwatch.ts             # Vercel serverless — aniwatch API
-│   └── stream.ts               # Vercel serverless — stream proxy
+│   ├── aniwatch.ts              # Vercel serverless — aniwatch API
+│   └── stream.ts                # Vercel serverless — stream proxy
 ├── functions/
-│   ├── aniwatch.ts             # Cloudflare Pages function — aniwatch API
-│   └── stream.ts               # Cloudflare Pages function — stream proxy
+│   ├── aniwatch.ts              # Cloudflare Pages function — aniwatch API
+│   └── stream.ts                # Cloudflare Pages function — stream proxy
+├── netlify/functions/
+│   ├── aniwatch.ts              # Netlify function — aniwatch API
+│   └── stream.ts                # Netlify function — stream proxy
+├── server/
+│   ├── providers/
+│   │   ├── index.js             # Tiered concurrent provider orchestrator
+│   │   ├── http.js              # SSRF-safe DoH HTTP helper + JS decoders
+│   │   ├── match.js             # Title/season/episode fuzzy scoring engine
+│   │   ├── zokoanime.js         # Tier 1 HLS provider
+│   │   ├── shiro.js             # Tier 1 HLS provider (anv.to)
+│   │   ├── hianime.js           # Tier 1 HLS provider (ported from ny-cli)
+│   │   ├── shonen.js            # Tier 1 HLS provider
+│   │   ├── animetvplus.js       # Tier 1 HLS provider (UQLoad)
+│   │   ├── animeheaven.js       # Tier 2 MP4 provider
+│   │   └── vidsrc.js            # Tier 2 embed provider (ported from ny-cli)
+│   └── utils/
+│       └── ssrfGuard.js         # IP/DNS-rebinding SSRF guard + header sanitization
 ├── src/
 │   ├── components/
-│   │   ├── AnimePlayer.tsx     # Episode source loading + abort handling
-│   │   ├── VideoPlayer.tsx     # HLS.js player with error recovery
-│   │   ├── Header.tsx          # Navigation, search, auth
-│   │   ├── HeroSection.tsx     # Homepage hero with trending anime
-│   │   ├── SearchBar.tsx       # Search with debounce
-│   │   ├── AnimeGrid.tsx       # Grid display for anime cards
-│   │   └── ui/                 # shadcn/ui components
+│   │   ├── AnimePlayer.tsx      # Episode source loading + abort handling
+│   │   ├── VideoPlayer.tsx      # HLS.js player with 4-phase error recovery
+│   │   ├── CommentsSection.tsx  # Threaded comments with real-time Firestore sync
+│   │   ├── Header.tsx           # Nav bar, search, auth state
+│   │   ├── HeroSection.tsx      # Homepage hero with trending anime
+│   │   ├── ContinueWatching.tsx # Resume cards from Firebase history
+│   │   ├── CategoryRow.tsx      # Horizontal scrolling anime row
+│   │   ├── AnimeCard.tsx        # Anime card with hover actions
+│   │   ├── AvatarSelector.tsx   # MAL character avatar picker
+│   │   ├── SearchBar.tsx        # Search with debounce
+│   │   ├── SearchFilters.tsx    # Genre/type/status filters
+│   │   ├── InstallPrompt.tsx    # PWA install banner
+│   │   ├── RandomAnimeButton.tsx # Shuffle/discover button
+│   │   ├── NetworkStatus.tsx    # Offline/online indicator
+│   │   └── ui/                  # shadcn/ui components (Radix primitives)
 │   ├── pages/
-│   │   ├── Index.tsx           # Homepage
-│   │   ├── AnimeDetails.tsx    # Anime info + episode list
-│   │   ├── VideoPage.tsx       # Video player page
-│   │   ├── AnimeList.tsx       # Browse/category pages
-│   │   ├── Profile.tsx         # User profile
-│   │   └── Settings.tsx        # User settings
+│   │   ├── Index.tsx            # Homepage
+│   │   ├── AnimeDetails.tsx     # Anime info + episode list + comments
+│   │   ├── VideoPage.tsx        # Video player page
+│   │   ├── AnimeList.tsx        # Browse/category pages
+│   │   ├── Profile.tsx          # User profile + avatar
+│   │   ├── Settings.tsx         # Account settings + password change
+│   │   ├── SignIn.tsx           # Email/Google sign-in
+│   │   ├── SignUp.tsx           # Registration
+│   │   ├── ForgotPassword.tsx   # Password reset request
+│   │   ├── ResetPassword.tsx    # Password reset form
+│   │   ├── Notifications.tsx    # Airing countdown notifications
+│   │   ├── CliLogin.tsx         # ny-cli token auth page
+│   │   └── NotFound.tsx         # 404 page
 │   ├── services/
-│   │   ├── aniwatchApiService.ts   # API client with abort/cache/retry
-│   │   ├── firebaseAuthService.ts  # Firebase auth wrapper
-│   │   ├── animeDataService.ts     # Firestore data operations
-│   │   └── streamProxyService.ts   # Proxy URL builder
+│   │   ├── aniwatchApiService.ts   # API client: search/info/episodes/sources + cache/abort/retry
+│   │   ├── firebaseAuthService.ts  # Firebase Auth wrapper + Firestore user CRUD
+│   │   ├── commentService.ts       # Firestore comments: CRUD + real-time listeners + toggleLike
+│   │   ├── animeService.ts         # Jikan API wrapper for anime metadata
+│   │   ├── animeDataService.ts     # Supplementary Firestore read operations
+│   │   ├── streamProxyService.ts   # Builds /stream proxy URLs with encoded headers
+│   │   ├── animeAvatarService.ts   # MAL character image cache for avatars
+│   │   └── characterService.ts     # Anime character data via Jikan
 │   ├── hooks/
-│   │   ├── useAnimeData.tsx    # Data fetching hooks
-│   │   ├── useAnimeDetails.ts  # Anime detail queries
-│   │   └── useAnimePlayer.ts   # Player state management
+│   │   ├── useAnimeData.tsx        # Data fetching hooks (TanStack Query)
+│   │   ├── useAnimeDetails.ts      # Anime detail queries
+│   │   ├── useAiringCountdown.ts   # Per-anime countdown timer
+│   │   ├── use-mobile.tsx          # Viewport breakpoint hook
+│   │   └── use-toast.ts            # Toast notification hook
+│   ├── lib/
+│   │   ├── seo.tsx                 # SEO meta tag helpers (react-helmet-async)
+│   │   └── utils.ts                # Tailwind cn() utility
 │   └── config/
-│       ├── apiConfig.ts        # API base URL configuration
-│       └── firebase.ts         # Firebase initialization
-├── public/                     # Static assets
-├── render.yaml                 # Render deployment config
-├── vercel.json                 # Vercel deployment config
-├── wrangler.toml               # Cloudflare deployment config
-└── docker-compose.yml          # Docker config
+│       └── firebase.ts             # Firebase app + Auth + Firestore initialization
+├── scripts/
+│   ├── generate-sitemap.ts         # Sitemap builder (runs post-build)
+│   └── provider-health-check.mjs   # Active provider health verifier (npm run health:provider)
+├── public/                         # Static assets (icons, manifest, sw.js, _headers, _redirects)
+├── render.yaml                     # Render deployment config
+├── vercel.json                     # Vercel deployment config
+├── wrangler.toml                   # Cloudflare Pages deployment config
+└── netlify.toml                    # Netlify deployment config
 ```

@@ -32,6 +32,16 @@
 
 <table>
 <tr>
+<td>⚡</td>
+<td><b>Multi-Provider Tiered Streaming Engine</b></td>
+<td>Concurrent resolution across <b>6 Tier 1 direct HLS/MP4 providers</b> (ZokoAnime, Shiro, HiAnime, Shonen, AniTVPlus, AnimeHeaven) alongside <b>WebTorrent P2P</b> and <b>Tier 2 embed fallbacks</b> (MegaPlay, VidSrc). Pure Node.js with Cloudflare/Google DNS fallback — no external Python services required.</td>
+</tr>
+<tr>
+<td>🔒</td>
+<td><b>Hardened Security &amp; Proxy Layer</b></td>
+<td>Strict SSRF guard (blocks loopback, RFC1918, CGNAT, and cloud IMDS endpoints with socket-time DNS rebinding protection), Helmet CSP headers, production error sanitization, and static/dev blocking for sensitive config files.</td>
+</tr>
+<tr>
 <td>🔔</td>
 <td><b>Notifications System</b></td>
 <td>Live airing countdowns for every anime in your watch history. The bell icon in the header pulses red when an episode airs within the hour. Full <code>/notifications</code> page with per-anime live timers.</td>
@@ -39,7 +49,7 @@
 <tr>
 <td>🛡️</td>
 <td><b>Jikan API Resilience</b></td>
-<td>The backend now acts as a robust proxy for Jikan metadata, featuring an in-memory <b>Stale-While-Revalidate (SWR) cache</b>. During outages, the backend seamlessly serves cached data or falls back to the <b>AniList GraphQL API</b>, completely masking downtime from the frontend.</td>
+<td>The backend acts as a resilient proxy for Jikan metadata featuring an in-memory <b>Stale-While-Revalidate (SWR) cache</b>, seamlessly falling back to <b>AniList GraphQL</b> during upstream outages.</td>
 </tr>
 <tr>
 <td>⌨️</td>
@@ -54,96 +64,14 @@
 <tr>
 <td>💬</td>
 <td><b>Threaded Comment Replies</b></td>
-<td>One-level-deep threaded replies on the comment system. Inline reply input, lazy-loaded reply subscriptions, animated expand/collapse. Built on the same Firestore real-time backend.</td>
+<td>One-level-deep threaded replies on the comment system with inline reply input, lazy-loaded reply subscriptions, and animated expand/collapse on Firebase Firestore.</td>
 </tr>
 <tr>
 <td>🎲</td>
-<td><b>Random Anime</b></td>
-<td>Shuffle button in the header that picks a random anime from AniList's popular list and navigates you straight to it. Great for discovering new shows.</td>
-</tr>
-<tr>
-<td>✨</td>
-<td><b>Page Transitions & Animations</b></td>
-<td>CSS-only fade + slide-up route transitions on every page change. Staggered entrance animations on episode grids. All via <code>tailwindcss-animate</code> — zero new dependencies.</td>
+<td><b>Random Anime &amp; Smooth Transitions</b></td>
+<td>Header shuffle button for instant anime discovery, plus CSS-only fade + slide-up route transitions and staggered episode grid animations.</td>
 </tr>
 </table>
-
-<br/>
-
-<details>
-<summary><b>Previous Updates (v2.7.0)</b></summary>
-
-<br/>
-
-<table>
-<tr>
-<td>🧲</td>
-<td><b>Hybrid Torrent Streaming</b></td>
-<td>Primary stream engine now uses WebTorrent P2P. AnimeTosho is searched server-side for the best-quality, lowest-size release with the most seeders. Falls back to API when no torrent peers are available.</td>
-</tr>
-<tr>
-<td>📺</td>
-<td><b>MegaPlay Integration (Server 1)</b></td>
-<td>Added MegaPlay as the primary streaming server utilizing robust iframe embedding. This offers an extremely stable streaming alternative when APIs are down or proxies fail.</td>
-</tr>
-<tr>
-<td>🐍</td>
-<td><b>Python Scraper Fallback (Server 2)</b></td>
-<td>Integrated a robust Python bridge using <code>anipy-cli</code> as a fallback provider (Server 2). Seamlessly streams high-quality, ad-free sources if Torrents and primary APIs fail.</td>
-</tr>
-<tr>
-<td>📊</td>
-<td><b>Authoritative Episode Lists</b></td>
-<td>Backend-side sequential episode list generation using authoritative metadata from AniList GraphQL and Jikan APIs, fixing missing episodes for ongoing, long-running anime.</td>
-</tr>
-<tr>
-<td>💬</td>
-<td><b>Global Firestore Comments</b></td>
-<td>A fully functional, real-time comments section powered by Firebase Firestore, categorizing discussions by anime ID across the entire platform.</td>
-</tr>
-<tr>
-<td>📝</td>
-<td><b>Native Subtitle Tracks (jimaku.cc)</b></td>
-<td>Subtitles are fetched from jimaku.cc using the AniList ID — no ffmpeg dependency. Returns a direct .vtt or .srt URL rendered natively by the browser's <code>&lt;track&gt;</code> element over the torrent stream.</td>
-</tr>
-<tr>
-<td>🛡️</td>
-<td><b>Render-Compatible WebTorrent Config</b></td>
-<td>Disabled dht/utp/lsd (all UDP, blocked on Render free tier). Reduced maxConns to 20 to prevent OOM crashes. Peer wait timeout tuned to 20s on Render, 10s locally.</td>
-</tr>
-</table>
-
-</details>
-
-<details>
-<summary><b>Previous Updates (v2.5.3)</b></summary>
-
-<br/>
-
-<table>
-<tr>
-<td>🔍</td>
-<td><b>Jikan API Integration</b></td>
-<td>Uses Jikan API (official MyAnimeList API, 99.9% uptime) for reliable metadata. Fallback to AnimeKAI for missing data.</td>
-</tr>
-<tr>
-<td>⚡</td>
-<td><b>AnimeKAI Streaming Fix</b></td>
-<td>Fixed production streaming by using AnimeKAI bridge. Jikan (metadata) → AnimeKAI (streaming sources). Resolves 404 errors on Render.</td>
-</tr>
-<tr>
-<td>📊</td>
-<td><b>Accurate Episode Tracking</b></td>
-<td>Displays all available episodes correctly. Episode ID format: jikan::malId::episodeNumber for proper routing and fallback.</td>
-</tr>
-<tr>
-<td>🌐</td>
-<td><b>Domain Migration</b></td>
-<td>Fully migrated to www.nyanime.qzz.io with canonical URL enforcement and PWA support.</td>
-</tr>
-</table>
-
-</details>
 
 <br/>
 
@@ -161,14 +89,14 @@
 │   🎬  STREAMING          👤  EXPERIENCE        🔧  TECHNICAL    │
 │   ───────────────        ───────────────       ───────────────  │
 │                                                                 │
-│   ▸ Torrent P2P          ▸ User Accounts       ▸ React 18 + TS  │
-│   ▸ HLS Adaptive         ▸ Watch History       ▸ Vite 7 Build   │
-│   ▸ Sub/Dub Toggle       ▸ Favorites List      ▸ Express 5 API  │
-│   ▸ Skip Intro/Outro     ▸ Cross-Device        ▸ WebTorrent     │
-│   ▸ Native Subtitles     ▸ Custom Avatars      ▸ HLS.js Player  │
-│   ▸ Resume Playback      ▸ Dark/Light Mode     ▸ Self-Hosted    │
-│   ▸ ⌨️ Keyboard Ctrl     ▸ 📱 PWA Install      ▸ Service Worker │
-│   ▸ 🎲 Random Anime      ▸ 🔔 Notifications    ▸ Firestore RT   │
+│   ▸ 6 Direct Providers   ▸ User Accounts       ▸ React 18 + TS  │
+│   ▸ Torrent P2P          ▸ Watch History       ▸ Vite 7 Build   │
+│   ▸ HLS + MP4 Adaptive   ▸ Favorites List      ▸ Express 5 API  │
+│   ▸ Sub/Dub Toggle       ▸ Cross-Device Sync   ▸ WebTorrent     │
+│   ▸ jimaku.cc Subtitles  ▸ Custom Avatars      ▸ HLS.js Player  │
+│   ▸ Skip Intro/Outro     ▸ Dark/Light Mode     ▸ SSRF Protected │
+│   ▸ Keyboard Ctrl        ▸ PWA Install         ▸ Cloudflare Ready│
+│   ▸ Random Anime         ▸ Notifications       ▸ Firestore RT   │
 │                                                                 │
 ╰─────────────────────────────────────────────────────────────────╯
 ```
@@ -184,15 +112,16 @@
 
 | Feature | Description |
 |:--------|:------------|
+| **⚡ Tier 1 Direct HLS & MP4** | Concurrent playback from **ZokoAnime**, **Shiro**, **HiAnime**, **Shonen**, **AniTVPlus**, and **AnimeHeaven** through a same-origin HLS/MP4 proxy |
 | **🧲 Torrent P2P Streaming** | WebTorrent streams best-quality AnimeTosho releases directly in the browser |
-| **🔄 Adaptive Fallback** | Falls back to AnimeKAI API M3U8 sources when no torrent peers are found |
-| **📝 jimaku.cc Subtitles** | Subtitle VTT files fetched by AniList ID — no ffmpeg, no side-car downloads |
+| **📺 Tier 2 Embed Fallbacks** | **MegaPlay** and **VidSrc** (Cinemeta IMDb mapping) provide zero-downtime fallback sources |
+| **📝 Subtitles (Provider + jimaku.cc)** | Native VTT subtitles from providers merged with jimaku.cc tracks by AniList ID — no ffmpeg sidecar needed |
 | **⏭️ Skip Intro/Outro** | Smart buttons appear during intro and outro segments |
 | **⏪⏩ Quick Seek** | Instant ±10 second skip buttons for precise playback control |
-| **🔁 Auto-Retry** | Multi-phase error recovery: delayed retry → next torrent option → API fallback |
+| **🔁 Auto-Retry** | Multi-phase error recovery across direct streams, torrents, and embed fallbacks |
 | **📍 Resume Playback** | Continue from exactly where you left off with smart episode progression |
-| **🎚️ Source Selector** | Switch between multiple streaming servers on-the-fly |
-| **⌨️ Keyboard Shortcuts** | Full keyboard control — play/pause, seek, volume, fullscreen, mute, next episode, decile jumps |
+| **🎚️ Server Selector** | Switch between multiple independent streaming servers on the fly |
+| **⌨️ Keyboard Shortcuts** | Play/pause, seek, volume, fullscreen, mute, next episode, and decile jumps |
 
 </details>
 
@@ -208,9 +137,9 @@
 | **🔄 Auto-Progress** | Automatically advance to next episode on 97%+ completion |
 | **🗑️ Auto-Cleanup** | Completed series removed automatically from Continue Watching |
 | **❤️ Favorites** | Save your favorite anime for instant access |
-| **☁️ Cloud Sync** | Seamless sync across all your devices in real-time |
+| **☁️ Cloud Sync** | Seamless sync across web and `ny-cli` via Firebase |
 | **🎨 Customization** | Choose from 50+ anime character avatars |
-| **🌓 Themes** | Beautiful dark and light mode with smooth transitions |
+| **🌓 Themes** | Dark and light mode with smooth transitions |
 | **🔔 Notifications** | Live airing countdowns with pulsing bell badge for upcoming episodes |
 | **💬 Threaded Comments** | Real-time Firestore comments with one-level-deep replies |
 | **📱 PWA Support** | Install as a native app with offline caching and install prompt |
@@ -251,7 +180,7 @@ Love the command line? **NY-CLI** brings the full NyAnime experience to your ter
 curl -sL https://raw.githubusercontent.com/AnjishnuSengupta/ny-cli/main/install.sh | sh
 
 # Or via npm
-npm install -g ny-cli
+npm install -g @anjishnusengupta/ny-cli
 ```
 
 <div align="center">
@@ -274,9 +203,9 @@ npm install -g ny-cli
 
 ### Prerequisites
 
-- **Node.js** 18+
-- **npm** or **yarn**
-- **Firebase** project (for auth & database)
+- **Node.js** 20.19+ or 22+
+- **npm**
+- **Firebase** project (for auth & Firestore database)
 
 <br/>
 
@@ -293,7 +222,7 @@ npm install
 # Copy environment template and fill in your values
 cp .env.example .env
 
-# Start development server
+# Start development server (frontend :8080 + backend :3000)
 npm run dev
 ```
 
@@ -320,6 +249,12 @@ JIMAKU_API_TOKEN=your_jimaku_token
 
 > Get your free token at **jimaku.cc → Account Settings → API**
 
+**Health Check Providers:**
+
+```bash
+npm run health:provider
+```
+
 Open **[localhost:8080](http://localhost:8080)** and start watching! 🎉
 
 <br/>
@@ -337,10 +272,10 @@ Open **[localhost:8080](http://localhost:8080)** and start watching! 🎉
 | Layer | Technologies |
 |:-----:|:-------------|
 | **Frontend** | ![React](https://img.shields.io/badge/React_18-61DAFB?style=flat-square&logo=react&logoColor=black) ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white) ![Vite](https://img.shields.io/badge/Vite_7-646CFF?style=flat-square&logo=vite&logoColor=white) ![Tailwind](https://img.shields.io/badge/Tailwind-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white) |
-| **Backend** | ![Express](https://img.shields.io/badge/Express_5-000000?style=flat-square&logo=express&logoColor=white) ![Node.js](https://img.shields.io/badge/Node.js-339933?style=flat-square&logo=nodedotjs&logoColor=white) |
-| **Streaming** | ![WebTorrent](https://img.shields.io/badge/WebTorrent-P2P-a855f7?style=flat-square) ![HLS.js](https://img.shields.io/badge/HLS.js-FF6600?style=flat-square&logo=javascript&logoColor=white) |
+| **Backend** | ![Express](https://img.shields.io/badge/Express_5-000000?style=flat-square&logo=express&logoColor=white) ![Node.js](https://img.shields.io/badge/Node.js-339933?style=flat-square&logo=nodedotjs&logoColor=white) ![Helmet](https://img.shields.io/badge/Helmet-Security-22c55e?style=flat-square) |
+| **Streaming** | ![HLS.js](https://img.shields.io/badge/HLS.js-FF6600?style=flat-square&logo=javascript&logoColor=white) ![WebTorrent](https://img.shields.io/badge/WebTorrent-P2P-a855f7?style=flat-square) ![Cloudflare Pages](https://img.shields.io/badge/Cloudflare_Pages-F38020?style=flat-square&logo=cloudflare&logoColor=white) |
 | **Services** | ![Firebase](https://img.shields.io/badge/Firebase-FFCA28?style=flat-square&logo=firebase&logoColor=black) ![jimaku.cc](https://img.shields.io/badge/jimaku.cc-Subtitles-22c55e?style=flat-square) |
-| **Sources** | ![AnimeTosho](https://img.shields.io/badge/AnimeTosho-Torrents-3b82f6?style=flat-square) ![Jikan](https://img.shields.io/badge/Jikan-Primary_Data-1e40af?style=flat-square) ![AniList](https://img.shields.io/badge/AniList-GraphQL_Fallback-0284c7?style=flat-square) |
+| **Metadata** | ![Jikan](https://img.shields.io/badge/Jikan-Primary_Data-1e40af?style=flat-square) ![AniList](https://img.shields.io/badge/AniList-GraphQL_Fallback-0284c7?style=flat-square) ![Cinemeta](https://img.shields.io/badge/Cinemeta-IMDb_Mapping-6366f1?style=flat-square) |
 
 </div>
 
@@ -352,49 +287,36 @@ Open **[localhost:8080](http://localhost:8080)** and start watching! 🎉
 
 ## 🎬 Streaming Architecture
 
-NyAnime uses a **hybrid torrent-first strategy** for maximum reliability:
+NyAnime uses a **tiered multi-provider streaming orchestrator** (`/api/anime/:anilistId/playback`) combining instant direct streams, P2P torrents, and embed fallbacks:
 
-### Stream Resolution Order
+### Provider Tiers
 
-1. **AnimeTosho Torrent Search** _(Primary — via server-side `/api/torrent-search`)_
-   - Searches AnimeTosho for the best release matching the anime title + episode number
-   - Scores results by: seeders, quality tag (SubsPlease > Erai-raws > others), and smallest file size at 1080p
-   - Returns top 3 deduplicated magnet links as fallback options
-   - Streams via WebTorrent directly in the browser with no intermediate download
-
-2. **jimaku.cc Subtitle Fetch** _(Concurrent with torrent search)_
-   - Queries jimaku.cc API by AniList ID + episode number
-   - Returns a direct `.vtt` or `.srt` URL, served as a native `<track>` element
-   - Runs in parallel with the torrent search — zero added latency
-
-3. **MegaPlay (Server 1)** _(Fallback 1 — Iframe embed)_
-   - Highly reliable iframe player serving content directly.
-   - Used as the primary fallback server if no torrent peers are found.
-
-4. **Anipy-CLI / AnimeKAI API (Server 2)** _(Fallback 2 — Python scraper / Proxy)_
-   - Invoked as Server 2 if MegaPlay is undesirable or fails.
-   - Fresh CDN tokens fetched at the moment of failure, never pre-fetched or stale
-   - M3U8 HLS stream served via same-origin proxy
+| Tier | Providers | Protocol | Audio |
+|:----:|:----------|:---------|:------|
+| **Tier 1 (Direct)** | **ZokoAnime**, **Shiro**, **HiAnime**, **Shonen**, **AniTVPlus (UQLoad)** | Direct HLS (`.m3u8`) + VTT Subtitles | Sub & Dub (`zokoanime`, `shiro`, `hianime`), Sub (`shonen`, `animetvplus`) |
+| **Tier 1 (Direct MP4)** | **AnimeHeaven** | Direct MP4 (`206` Range streaming) | Sub |
+| **Tier 3 (P2P)** | **AnimeTosho + WebTorrent** | Magnet P2P streaming | Sub & Dub |
+| **Tier 2 (Embed Fallback)** | **MegaPlay**, **VidSrc** | Browser iframe embed (`megaplay.buzz`, `vidsrc.to`) | Sub & Dub |
 
 ### Request Flow
 
 ```
 User clicks episode
        ↓
-  ┌────┴────────────────────────────────────┐
-  │  Concurrent (Promise.allSettled)        │
-  │                                         │
-  │  AnimeTosho search → top 3 magnets      │
-  │  jimaku.cc search  → subtitle .vtt URL  │
-  └────┬────────────────────────────────────┘
+  resolveAnimeMetadata (AniList GraphQL: maps MAL ↔ AniList IDs, titles, year)
        ↓
-  WebTorrent streams top magnet in browser
-  Native <track> element shows CC subtitles
-       ↓ (if 0 peers after timeout / fallback triggered)
-  MegaPlay (Server 1) loaded via iframe
-       ↓ (if Server 2 selected)
-  Lazy-fetch fresh Anipy/AnimeKAI M3U8 token
-  HLS.js streams via same-origin proxy
+  ┌────┴─────────────────────────────────────────────────────────┐
+  │  Concurrent Orchestration (Promise.allSettled)               │
+  │                                                              │
+  │  • Tier 1 Direct Providers → ZokoAnime, Shiro, HiAnime,      │
+  │                              Shonen, AniTVPlus, AnimeHeaven  │
+  │  • AnimeTosho Search       → Top scored WebTorrent magnets   │
+  │  • jimaku.cc Subtitles     → Episode .vtt / .srt tracks      │
+  │  • Tier 2 Fallback (<2 T1) → VidSrc (via Cinemeta IMDb)      │
+  └────┬─────────────────────────────────────────────────────────┘
+       ↓
+  Deduplicated & latency-ranked streams proxied via /stream?url=...
+  (SSRF-guarded, preserves Cookie/Origin/Referer across M3U8 playlists)
 ```
 
 ### Render Free Tier Compatibility
@@ -417,7 +339,21 @@ User clicks episode
 
 <br/>
 
-### Render (Recommended)
+### Cloudflare Pages (Frontend + Edge Functions)
+
+`wrangler.toml`, `functions/stream.ts`, `functions/aniwatch.ts`, and `public/_headers` are pre-configured for Cloudflare Pages GitHub auto-deployment:
+
+| Setting | Value |
+|:--------|:------|
+| **Build Command** | `npm run build` |
+| **Build Output Directory** | `dist` |
+| **Node Version** | Set `NODE_VERSION=22` (or `20.19+`) in Cloudflare Pages environment variables |
+| **Frontend API Target** | Set `VITE_API_URL` to your Render backend URL (e.g. `https://backend.nyanime.qzz.io`) |
+| **Edge Stream Proxy** | Optionally set `RENDER_STREAM_PROXY` in Cloudflare Functions to relay CDN traffic via Render |
+
+### Render (Backend API + Stream & Torrent Engine)
+
+Configured in [render.yaml](render.yaml):
 
 <table>
 <tr>
@@ -430,7 +366,7 @@ User clicks episode
 </tr>
 <tr>
 <td><b>Health Check</b></td>
-<td><code>/health</code></td>
+<td><code>/api/health</code></td>
 </tr>
 </table>
 
@@ -441,20 +377,8 @@ User clicks episode
 | `VITE_FIREBASE_*` (×6) | ✅ | Firebase project credentials |
 | `JIMAKU_API_TOKEN` | ⭐ | jimaku.cc subtitle API token (free) |
 | `NODE_ENV` | ✅ | Set to `production` |
-| `ANIMEKAI_API_URL` | ⚪ | Only if self-hosting AnimeKAI backend |
 
-> **Note:** `ANIMEKAI_API_URL` and `MIRURO_API_URL` no longer need to be set in the Render dashboard.
-> `server.js` auto-constructs `https://<service-name>.onrender.com` from `RENDER_EXTERNAL_URL` for free-tier service discovery.
-
-> **Note:** Free tier has ~50s cold start on first request.
-
-### Production Checklist
-
-- ✅ Set `NODE_ENV=production` in Render dashboard
-- ✅ Set all 6 `VITE_FIREBASE_*` variables (baked into frontend at build time)
-- ✅ Set `JIMAKU_API_TOKEN` for subtitle support
-- ✅ Do **not** set `ANIMEKAI_API_URL` or `MIRURO_API_URL` — auto-construction handles it
-- ✅ `VITE_API_URL` should be empty (frontend and backend are same service)
+> **Note:** Render free tier has ~50s cold start on the first request. `VITE_API_URL` can be left empty when serving frontend + backend from the same Render service.
 
 <br/>
 
@@ -468,32 +392,51 @@ User clicks episode
 nyanime/
 ├── 📂 src/
 │   ├── 📂 components/
-│   │   ├── VideoPlayer.tsx        # HLS + WebTorrent player with keyboard shortcuts
-│   │   ├── AnimePlayer.tsx        # Torrent search + jimaku subtitle orchestration
+│   │   ├── VideoPlayer.tsx        # HLS.js + MP4 + WebTorrent player with keyboard shortcuts
+│   │   ├── AnimePlayer.tsx        # Playback orchestrator client + MegaPlay + subtitle merging
 │   │   ├── CommentsSection.tsx    # Threaded comments with replies
 │   │   ├── Header.tsx             # Nav bar with bell badge + random anime button
 │   │   ├── InstallPrompt.tsx      # PWA install banner
 │   │   ├── RandomAnimeButton.tsx  # Shuffle/discover button
 │   │   └── ui/                    # shadcn/ui components
 │   ├── 📂 pages/
-│   │   ├── VideoPage.tsx          # Episode page — passes anilistId to AnimePlayer
+│   │   ├── VideoPage.tsx          # Episode page — passes IDs and titles to AnimePlayer
 │   │   └── Notifications.tsx      # Airing countdown notifications
 │   ├── 📂 services/
-│   │   ├── aniwatchApiService.ts  # AnimeKAI API fallback client
+│   │   ├── aniwatchApiService.ts  # Shared streaming types & API client
 │   │   ├── commentService.ts      # Firestore comments + replies
-│   │   ├── nyaaService.ts         # Magnet URL builder for WebTorrent
-│   │   └── streamProxyService.ts  # Same-origin proxy for HLS streams
+│   │   └── streamProxyService.ts  # Same-origin proxy URL helpers
 │   ├── 📂 hooks/
 │   │   └── useAiringCountdown.ts  # Per-anime countdown timer hook
 │   └── 📂 config/                 # Firebase & API config
-├── 📄 server.js                   # Express server — torrent search, subtitle proxy, stream proxy
-├── 📄 render.yaml                 # Render deployment config (nyanime + animekai-api services)
+├── 📂 server/
+│   ├── 📂 providers/
+│   │   ├── index.js               # Tiered concurrent provider orchestrator + metadata lookup
+│   │   ├── http.js                # SSRF-safe DoH HTTP helper + XOR/DeanEdwards decoders
+│   │   ├── match.js               # Title/season/year/episode fuzzy scoring engine
+│   │   ├── zokoanime.js           # ZokoAnime Tier 1 HLS provider
+│   │   ├── shiro.js               # Shiro (anv.to) Tier 1 HLS provider
+│   │   ├── hianime.js             # HiAnime.at Tier 1 HLS provider (ported from ny-cli)
+│   │   ├── shonen.js              # Shonen.to Tier 1 HLS provider
+│   │   ├── animetvplus.js         # AniTVPlus (UQLoad) Tier 1 HLS provider
+│   │   ├── animeheaven.js         # AnimeHeaven Tier 1 MP4 provider
+│   │   └── vidsrc.js              # VidSrc Tier 2 embed provider (ported from ny-cli)
+│   └── 📂 utils/
+│       └── ssrfGuard.js           # IP/DNS-rebinding SSRF & header sanitization guard
+├── 📂 functions/                  # Cloudflare Pages Functions (/stream, /aniwatch)
+├── 📂 scripts/
+│   ├── generate-sitemap.ts        # Sitemap builder
+│   └── provider-health-check.mjs  # Active provider health verifier (`npm run health:provider`)
+├── 📄 server.js                   # Express server — browse cache, orchestrator, stream & torrent proxy
+├── 📄 wrangler.toml               # Cloudflare Pages configuration
+├── 📄 render.yaml                 # Render deployment configuration
 ├── 📄 trackers.json               # Browser-safe WebTorrent tracker list
 ├── 📄 firestore.indexes.json      # Firestore composite indexes (comments + replies)
 ├── 📄 firestore.rules             # Firestore security rules
+├── 📄 public/_headers             # Cloudflare Pages / Netlify security & cache headers
 ├── 📄 public/sw.js                # Service worker (cache-first assets, network-first navigation)
 ├── 📄 public/manifest.json        # PWA manifest with app icons
-└── 📄 vite.config.ts              # Vite configuration
+└── 📄 vite.config.ts              # Vite 7 configuration
 ```
 
 <br/>
@@ -504,13 +447,10 @@ nyanime/
 
 ## 🤝 Contributing
 
-<br/>
-
 Contributions are welcome! Here's how you can help:
 
 ```bash
 # 1. Fork the repository
-
 # 2. Create your feature branch
 git checkout -b feature/amazing-feature
 
@@ -531,8 +471,6 @@ git push origin feature/amazing-feature
 
 ## 🔗 Links & Resources
 
-<br/>
-
 <div align="center">
 
 | | |
@@ -549,8 +487,6 @@ git push origin feature/amazing-feature
 <br/>
 
 ## ⭐ Star History
-
-<br/>
 
 <div align="center">
 
@@ -576,11 +512,10 @@ git push origin feature/amazing-feature
 
 | | |
 |:-:|:-:|
-| 🎬 **Streaming API** | [n1yshi/Anime-Streaming-API](https://github.com/n1yshi/Anime-Streaming-API) |
-| 🐍 **Python Scraper** | [sdaqo/anipy-cli](https://github.com/sdaqo/anipy-cli) |
+| 🖥️ **Provider Inspiration** | [ny-cli](https://github.com/AnjishnuSengupta/ny-cli) & [Seanime-Providers](https://github.com/Seanime-contributions/Seanime-Providers) |
 | 📝 **Subtitle Source** | [jimaku.cc](https://jimaku.cc) |
 | 🧲 **Torrent Index** | [AnimeTosho](https://animetosho.org) |
-| 🎞️ **Metadata API** | [Jikan (MyAnimeList API)](https://jikan.moe) |
+| 🎞️ **Metadata APIs** | [Jikan (MyAnimeList API)](https://jikan.moe) & [AniList GraphQL](https://anilist.co) |
 
 </div>
 
@@ -591,8 +526,6 @@ git push origin feature/amazing-feature
 <br/>
 
 ## 📜 License
-
-<br/>
 
 <div align="center">
 

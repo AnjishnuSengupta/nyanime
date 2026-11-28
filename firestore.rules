@@ -1,24 +1,111 @@
 rules_version = '2';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// NyAnime – Firestore Security Rules
+// Last updated: 2026-11-28
+//
+// Assumed data models
+// ───────────────────
+// /users/{userId}
+//   id:               string   (equals userId, present on new docs)
+//   username:         string   (required on new docs, 1-100 chars)
+//   email:            string
+//   avatar:           string | null   (optional URL)
+//   createdAt:        timestamp | string
+//   watchlist:        list
+//   history:          list
+//   favorites:        list
+//   (legacy fields:   uid, displayName, watchedAnimeIds, preferredGenres,
+//                     onboardingComplete — may exist on older documents)
+//
+// /comments/{animeId}/items/{commentId}
+//   userId:           string   (request.auth.uid of creator)
+//   username:         string
+//   avatar:           string | null
+//   text:             string   (1-2000 chars)
+//   createdAt:        timestamp
+//   likes:            list<string>  (array of userIds who liked)
+//   parentCommentId:  string | null (null = top-level, string = reply)
+// ─────────────────────────────────────────────────────────────────────────────
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    // User documents
-    match /users/{userId} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null && request.auth.uid == userId;
+
+    // ── Helper functions ──────────────────────────────────────────────────────
+
+    function isAuthenticated() {
+      return request.auth != null;
     }
-    
-    // Comments: anyone can read, authenticated users can write their own
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Returns true when the likes field has exactly one element added
+    // and that element is the caller's own uid.
+    function isAddingOwnLike(existing, incoming) {
+      return !(request.auth.uid in existing)
+          && request.auth.uid in incoming
+          && incoming.size() == existing.size() + 1
+          && incoming.hasAll(existing);
+    }
+
+    // Returns true when the likes field has exactly one element removed
+    // and that element is the caller's own uid.
+    function isRemovingOwnLike(existing, incoming) {
+      return request.auth.uid in existing
+          && !(request.auth.uid in incoming)
+          && incoming.size() == existing.size() - 1
+          && existing.hasAll(incoming);
+    }
+
+    // ── /users/{userId} ───────────────────────────────────────────────────────
+    // Only the owning user can read or write their own profile document.
+    // Firebase Admin SDK (server.js) bypasses these rules entirely.
+    match /users/{userId} {
+      allow read:   if isOwner(userId);
+      allow create: if isOwner(userId);
+      allow update: if isOwner(userId);
+      allow delete: if isOwner(userId);
+    }
+
+    // ── /comments/{animeId}/items/{commentId} ─────────────────────────────────
     match /comments/{animeId}/items/{commentId} {
+
+      // Anyone (including unauthenticated visitors) can read comments.
       allow read: if true;
-      allow create: if request.auth != null
+
+      // Authenticated users can post a new comment/reply.
+      // Validates the full document shape written by commentService.ts addComment/addReply.
+      allow create: if isAuthenticated()
         && request.resource.data.userId == request.auth.uid
+        && request.resource.data.username is string
+        && request.resource.data.username.size() > 0
+        && request.resource.data.username.size() <= 100
         && request.resource.data.text is string
         && request.resource.data.text.size() > 0
-        && request.resource.data.text.size() <= 2000;
-      allow delete: if request.auth != null && resource.data.userId == request.auth.uid;
-      allow update: if request.auth != null
-        && resource.data.userId == request.auth.uid
-        && request.resource.data.text == resource.data.text;
+        && request.resource.data.text.size() <= 2000
+        && request.resource.data.likes is list
+        && request.resource.data.likes.size() == 0;
+
+      // Only the comment's author can delete it.
+      allow delete: if isAuthenticated()
+        && resource.data.userId == request.auth.uid;
+
+      // Any authenticated user can toggle their own like on any comment.
+      // ──────────────────────────────────────────────────────────────────
+      // ONLY the `likes` field may change.  No other field can be modified.
+      // The caller may only add or remove their own uid from `likes`,
+      // exactly one uid per call, and only if `likes` is already a list.
+      allow update: if isAuthenticated()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes'])
+        && resource.data.likes is list
+        && request.resource.data.likes is list
+        && (
+             isAddingOwnLike(resource.data.likes, request.resource.data.likes)
+             || isRemovingOwnLike(resource.data.likes, request.resource.data.likes)
+           );
     }
+
   }
 }

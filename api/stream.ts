@@ -1,10 +1,138 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import dns from 'node:dns';
+import net from 'node:net';
 
 /**
  * Vercel Serverless Function: HLS/M3U8 Stream Proxy
  * Handles CORS, header forwarding, and playlist URL rewriting
  * Endpoint: /api/stream?url=<encoded_video_url>&h=<base64_headers>
  */
+
+const ALLOWED_PROXY_HEADERS = new Set([
+  'referer',
+  'origin',
+  'user-agent',
+  'cookie',
+  'accept',
+  'accept-language',
+]);
+
+const BLOCKED_HOSTNAMES = new Set([
+  'localhost',
+  'localhost.localdomain',
+  'ip6-localhost',
+  'ip6-loopback',
+  'metadata.google.internal',
+  'metadata.goog',
+  'instance-data',
+]);
+
+const BLOCKED_SUFFIXES = ['.localhost', '.local', '.internal', '.localdomain', '.home.arpa'];
+
+function stripBrackets(hostname: string): string {
+  return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+}
+
+function ipv4ToInt(ip: string): number | null {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return ((parts[0] << 24) >>> 0) + ((parts[1] << 16) >>> 0) + ((parts[2] << 8) >>> 0) + parts[3];
+}
+
+function isBlockedIpv4Int(num: number | null): boolean {
+  if (num === null) return true;
+  const first = (num >>> 24) & 0xff;
+  const second = (num >>> 16) & 0xff;
+  if (first === 0 || first === 10 || first === 127 || first >= 224) return true;
+  if (first === 100 && second >= 64 && second <= 127) return true;
+  if (first === 169 && second === 254) return true;
+  if (first === 172 && second >= 16 && second <= 31) return true;
+  if (first === 192 && second === 168) return true;
+  if (first === 192 && second === 0 && (((num >>> 8) & 0xff) === 0 || ((num >>> 8) & 0xff) === 2)) return true;
+  if (first === 198 && (second === 18 || second === 19)) return true;
+  if (first === 198 && second === 51 && ((num >>> 8) & 0xff) === 100) return true;
+  if (first === 203 && second === 0 && ((num >>> 8) & 0xff) === 113) return true;
+  return false;
+}
+
+function isBlockedIp(rawIp: string): boolean {
+  const ip = stripBrackets(rawIp.trim().split('%')[0]).toLowerCase();
+  const family = net.isIP(ip);
+  if (family === 4) return isBlockedIpv4Int(ipv4ToInt(ip));
+  if (family === 6) {
+    if (ip === '::' || ip === '::1') return true;
+    if (ip.startsWith('::ffff:')) {
+      const rest = ip.slice('::ffff:'.length);
+      if (net.isIPv4(rest)) return isBlockedIpv4Int(ipv4ToInt(rest));
+      const hexParts = rest.split(':');
+      if (hexParts.length === 2 && /^[0-9a-f]{1,4}$/.test(hexParts[0]) && /^[0-9a-f]{1,4}$/.test(hexParts[1])) {
+        return isBlockedIpv4Int(((parseInt(hexParts[0], 16) << 16) >>> 0) + parseInt(hexParts[1], 16));
+      }
+    }
+    if (ip.startsWith('::') && net.isIPv4(ip.slice(2))) return isBlockedIpv4Int(ipv4ToInt(ip.slice(2)));
+    if (/^f[cd][0-9a-f]{2}:/i.test(ip) || /^fe[89ab][0-9a-f]:/i.test(ip) || /^ff[0-9a-f]{2}:/i.test(ip)) return true;
+    return false;
+  }
+  return true;
+}
+
+async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw Object.assign(new Error('Only HTTP and HTTPS protocols are allowed'), { statusCode: 400 });
+  }
+  if (parsed.username || parsed.password) {
+    throw Object.assign(new Error('URLs with embedded credentials are not allowed'), { statusCode: 400 });
+  }
+  const host = stripBrackets(parsed.hostname.trim().toLowerCase()).replace(/\.+$/, '');
+  if (!host || BLOCKED_HOSTNAMES.has(host) || BLOCKED_SUFFIXES.some((s) => host.endsWith(s))) {
+    throw Object.assign(new Error('Target host is not allowed'), { statusCode: 403 });
+  }
+  if (net.isIP(host)) {
+    if (isBlockedIp(host)) throw Object.assign(new Error('Target IP is not allowed'), { statusCode: 403 });
+    return parsed;
+  }
+  try {
+    const records = await dns.promises.lookup(host, { all: true });
+    if (records.some((r) => isBlockedIp(r.address))) {
+      throw Object.assign(new Error('Target resolves to a restricted IP address'), { statusCode: 403 });
+    }
+  } catch (err) {
+    if ((err as { statusCode?: number }).statusCode === 403) throw err;
+  }
+  return parsed;
+}
+
+function sanitizeProxyHeaders(customHeaders: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!customHeaders || typeof customHeaders !== 'object' || Array.isArray(customHeaders)) return out;
+  for (const [k, v] of Object.entries(customHeaders)) {
+    if (typeof k !== 'string' || typeof v !== 'string') continue;
+    const lower = k.trim().toLowerCase();
+    if (!ALLOWED_PROXY_HEADERS.has(lower)) continue;
+    const clean = v.replace(/[\r\n\0]/g, '').trim();
+    if (!clean || clean.length > 4096) continue;
+    const canonical = lower.split('-').map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join('-');
+    out[canonical] = clean;
+  }
+  return out;
+}
+
+async function safeFetchWithRedirects(url: string, init: RequestInit, maxRedirects = 5): Promise<Response> {
+  let current = url;
+  for (let i = 0; i <= maxRedirects; i++) {
+    await assertSafeExternalUrl(current);
+    const resp = await fetch(current, { ...init, redirect: 'manual' });
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get('location');
+      if (!location) return resp;
+      current = new URL(location, current).toString();
+      continue;
+    }
+    return resp;
+  }
+  throw new Error('Too many redirects');
+}
 
 export default async function handler(
   req: VercelRequest,
@@ -31,12 +159,13 @@ export default async function handler(
       return res.status(400).json({ error: 'Missing or invalid url parameter' });
     }
 
-    // Validate URL
+    // Validate URL & enforce SSRF protection
     let targetURL: URL;
     try {
-      targetURL = new URL(targetUrl);
-    } catch {
-      return res.status(400).json({ error: 'Invalid URL format' });
+      targetURL = await assertSafeExternalUrl(targetUrl);
+    } catch (err) {
+      const status = (err as { statusCode?: number }).statusCode || 400;
+      return res.status(status).json({ error: err instanceof Error ? err.message : 'Invalid URL' });
     }
 
     const inferDirectMediaType = (upstreamContentType: string | null, pathname: string): string => {
@@ -176,11 +305,10 @@ export default async function handler(
       'Referer': referer,
     };
 
-    // Merge custom headers (they take priority)
-    Object.entries(customHeaders).forEach(([key, value]) => {
-      if (value && typeof value === 'string' && value.trim()) {
-        headers[key] = value.trim();
-      }
+    // Merge custom headers (allowlist-filtered & sanitized)
+    const safeCustom = sanitizeProxyHeaders(customHeaders);
+    Object.entries(safeCustom).forEach(([key, value]) => {
+      headers[key] = value;
     });
 
     console.log(`[stream-proxy] Fetching direct: ${targetUrl.substring(0, 80)}...`);
@@ -191,17 +319,17 @@ export default async function handler(
 
     let response: Response;
     try {
-      response = await fetch(targetUrl, {
+      response = await safeFetchWithRedirects(targetURL.toString(), {
         headers,
         method: 'GET',
-        redirect: 'follow',
         signal: controller.signal,
       });
     } catch (fetchError) {
       clearTimeout(timeoutId);
       console.error(`[stream-proxy] Fetch error:`, fetchError);
-      return res.status(502).json({ 
-        error: 'Failed to fetch upstream resource',
+      const status = (fetchError as { statusCode?: number }).statusCode || 502;
+      return res.status(status).json({ 
+        error: status === 403 ? 'Target host is not allowed' : 'Failed to fetch upstream resource',
         message: fetchError instanceof Error ? fetchError.message : 'Unknown error'
       });
     }
@@ -213,7 +341,7 @@ export default async function handler(
 
     if (!response.ok) {
       // Retry with different referers for segments AND M3U8 manifests
-      const pathLower = new URL(targetUrl).pathname.toLowerCase();
+      const pathLower = targetURL.pathname.toLowerCase();
       const isSegment = pathLower.endsWith('.ts') || pathLower.endsWith('.m4s') || 
                         pathLower.endsWith('.mp4') || pathLower.endsWith('.html') ||
                         pathLower.endsWith('.key') || pathLower.endsWith('.jpg') ||
@@ -235,10 +363,9 @@ export default async function handler(
           const retryHeaders = { ...headers, 'Referer': ref };
           try { retryHeaders['Origin'] = new URL(ref).origin; } catch { /* ignore */ }
           try {
-            const retryResp = await fetch(targetUrl, {
+            const retryResp = await safeFetchWithRedirects(targetURL.toString(), {
               headers: retryHeaders,
               method: 'GET',
-              redirect: 'follow',
             });
 
             if (retryResp.ok) {
@@ -275,10 +402,9 @@ export default async function handler(
           const retryHeaders = { ...headers, 'Referer': ref };
           delete retryHeaders['Origin'];
           try {
-            const retryResp = await fetch(targetUrl, {
+            const retryResp = await safeFetchWithRedirects(targetURL.toString(), {
               headers: retryHeaders,
               method: 'GET',
-              redirect: 'follow',
             });
             if (retryResp.ok) {
               const preview = await retryResp.clone().text();
@@ -346,10 +472,8 @@ export default async function handler(
       const baseUrl = new URL(targetUrl);
       const basePath = baseUrl.pathname.substring(0, baseUrl.pathname.lastIndexOf('/') + 1);
       
-      // Get the host for proxied URLs
-      const host = req.headers.host || 'nyanime.vercel.app';
-      const protocol = host.includes('localhost') ? 'http' : 'https';
-      const requestOrigin = `${protocol}://${host}`;
+      // Use root-relative proxy path to prevent Host header injection
+      const requestOrigin = '';
       
       // Rewrite playlist URLs to proxy through this function
       const lines = body.split('\n');

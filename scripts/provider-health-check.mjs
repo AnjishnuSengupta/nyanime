@@ -1,91 +1,34 @@
 #!/usr/bin/env node
+/**
+ * Stream Provider Health Check
+ * Tests all active Tier 1 (HLS/MP4) & Tier 2 (Embed) providers end-to-end.
+ */
+import { resolveAllProviders, resolveAnimeMetadata } from '../server/providers/index.js';
 
-const base = process.env.VITE_CONSUMET_API_URL || process.env.CONSUMET_API_URL || 'https://consumet.nyanime.qzz.io';
-const provider = process.env.CONSUMET_ANIME_PROVIDER || 'animesaturn';
-const fallbackProviders = (process.env.CONSUMET_ANIME_FALLBACK_PROVIDERS || 'animepahe,animekai,kickassanime,animeunity')
-  .split(',')
-  .map((p) => p.trim())
-  .filter(Boolean);
-const providerPriority = [provider, ...fallbackProviders].filter((p, i, arr) => arr.indexOf(p) === i);
-const query = process.env.PROVIDER_HEALTH_QUERY || 'naruto';
-
-async function getJson(path) {
-  const response = await fetch(`${base}${path}`, {
-    headers: {
-      Accept: 'application/json',
-      'User-Agent': 'nyanime/provider-health-script',
-    },
-  });
-
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status} for ${path}: ${text.slice(0, 180)}`);
-  }
-
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new Error(`Invalid JSON for ${path}`);
-  }
-}
+const queryId = process.env.PROVIDER_HEALTH_ID || '52299';
+const episodeNumber = Number(process.env.PROVIDER_HEALTH_EP || 1);
+const audioKind = process.env.PROVIDER_HEALTH_AUDIO === 'dub' ? 'dub' : 'sub';
 
 async function run() {
   const started = Date.now();
+  const meta = await resolveAnimeMetadata(queryId);
+  const sources = await resolveAllProviders({
+    ...meta,
+    episodeNumber,
+    audioKind,
+  });
 
-  let usedProvider = provider;
-  let animeId = null;
-  let episodeId = null;
-  let sourceCount = 0;
-
-  for (const providerName of providerPriority) {
-    try {
-      const candidate = await getJson(`/anime/${providerName}/${encodeURIComponent(query)}?page=1`);
-      const results = Array.isArray(candidate?.results) ? candidate.results : [];
-      for (const result of results.slice(0, 5)) {
-        if (!result?.id) continue;
-
-        let info;
-        try {
-          info = await getJson(`/anime/${providerName}/info?id=${encodeURIComponent(result.id)}`);
-        } catch {
-          info = await getJson(`/anime/${providerName}/info/${encodeURIComponent(result.id)}`);
-        }
-
-        const episodes = Array.isArray(info?.episodes) ? info.episodes : [];
-        const firstEpisodeId = episodes[0]?.id;
-        if (!firstEpisodeId) continue;
-
-        const watch = await getJson(`/anime/${providerName}/watch/${encodeURIComponent(firstEpisodeId)}?category=sub`);
-        const sources = Array.isArray(watch?.sources) ? watch.sources : [];
-        if (!sources.length) continue;
-
-        usedProvider = providerName;
-        animeId = result.id;
-        episodeId = firstEpisodeId;
-        sourceCount = sources.length;
-        break;
-      }
-
-      if (animeId && episodeId) {
-        break;
-      }
-    } catch {
-      // Try next provider.
-    }
-  }
-
-  if (!animeId || !episodeId) {
-    throw new Error('No playable anime resolved from provider chain');
+  if (!sources.length) {
+    throw new Error('No playable sources resolved from active providers');
   }
 
   const elapsed = Date.now() - started;
   console.log('[provider-health] OK');
-  console.log(`provider=${usedProvider}`);
-  console.log(`providerPriority=${providerPriority.join(',')}`);
-  console.log(`base=${base}`);
-  console.log(`animeId=${animeId}`);
-  console.log(`episodeId=${episodeId}`);
-  console.log(`sourceCount=${sourceCount}`);
+  console.log(`anime=${meta.titles?.english || meta.titles?.romaji || queryId} ep=${episodeNumber} audio=${audioKind}`);
+  console.log(`sourceCount=${sources.length}`);
+  for (const s of sources) {
+    console.log(`  - ${s.providerName} [${s.type}] (${s.latency}ms)`);
+  }
   console.log(`latencyMs=${elapsed}`);
 }
 

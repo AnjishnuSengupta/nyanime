@@ -43,9 +43,110 @@ function getRefererForHost(hostname: string, customReferer?: string): string {
   if (host.includes('gogoanime') || host.includes('gogocdn')) {
     return 'https://gogoanime.cl/';
   }
-  
+
+  if (host.includes('zokoanime')) return 'https://zokoanime.video/';
+  if (host.includes('anv.to')) return 'https://anv.to/';
+  if (host.includes('shonen.to')) return 'https://shonen.to/';
+  if (host.includes('uqload')) return 'https://uqload.vc/';
+  if (host.includes('animeheaven')) return 'https://animeheaven.me/';
+
   // Default to megacloud.blog for unknown anime CDNs
   return 'https://megacloud.blog/';
+}
+
+const ALLOWED_PROXY_HEADERS = new Set([
+  'referer',
+  'origin',
+  'user-agent',
+  'cookie',
+  'accept',
+  'accept-language',
+]);
+
+const BLOCKED_HOSTNAMES = new Set([
+  'localhost',
+  'localhost.localdomain',
+  'ip6-localhost',
+  'ip6-loopback',
+  'metadata.google.internal',
+  'metadata.goog',
+  'instance-data',
+]);
+
+const BLOCKED_SUFFIXES = ['.localhost', '.local', '.internal', '.localdomain', '.home.arpa'];
+
+function isBlockedIpv4(host: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const parts = m.slice(1).map(Number);
+  if (parts.some((n) => n < 0 || n > 255)) return true;
+  const [a, b, c] = parts;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  return false;
+}
+
+function assertSafeExternalUrl(rawUrl: string): URL {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw Object.assign(new Error('Only HTTP and HTTPS protocols are allowed'), { statusCode: 400 });
+  }
+  if (parsed.username || parsed.password) {
+    throw Object.assign(new Error('URLs with embedded credentials are not allowed'), { statusCode: 400 });
+  }
+  const rawHost = parsed.hostname.trim().toLowerCase();
+  const host = (rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost).replace(/\.+$/, '');
+  if (!host || BLOCKED_HOSTNAMES.has(host) || BLOCKED_SUFFIXES.some((s) => host.endsWith(s))) {
+    throw Object.assign(new Error('Target host is not allowed'), { statusCode: 403 });
+  }
+  if (isBlockedIpv4(host)) {
+    throw Object.assign(new Error('Target IP is not allowed'), { statusCode: 403 });
+  }
+  if (host.includes(':')) {
+    const cleanV6 = host.split('%')[0];
+    if (cleanV6 === '::' || cleanV6 === '::1' || cleanV6.startsWith('::ffff:') || /^f[cd]/i.test(cleanV6) || /^fe[89ab]/i.test(cleanV6) || /^ff/i.test(cleanV6)) {
+      throw Object.assign(new Error('Target IPv6 address is not allowed'), { statusCode: 403 });
+    }
+  }
+  return parsed;
+}
+
+function sanitizeProxyHeaders(customHeaders: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!customHeaders || typeof customHeaders !== 'object' || Array.isArray(customHeaders)) return out;
+  for (const [k, v] of Object.entries(customHeaders)) {
+    if (typeof k !== 'string' || typeof v !== 'string') continue;
+    const lower = k.trim().toLowerCase();
+    if (!ALLOWED_PROXY_HEADERS.has(lower)) continue;
+    const clean = v.replace(/[\r\n\0]/g, '').trim();
+    if (!clean || clean.length > 4096) continue;
+    const canonical = lower.split('-').map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join('-');
+    out[canonical] = clean;
+  }
+  return out;
+}
+
+async function safeFetchWithRedirects(url: string, init: RequestInit, maxRedirects = 5): Promise<Response> {
+  let current = url;
+  for (let i = 0; i <= maxRedirects; i++) {
+    assertSafeExternalUrl(current);
+    const resp = await fetch(current, { ...init, redirect: 'manual' });
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get('location');
+      if (!location) return resp;
+      current = new URL(location, current).toString();
+      continue;
+    }
+    return resp;
+  }
+  throw new Error('Too many redirects');
 }
 
 export const onRequest = async (context: CFContext) => {
@@ -80,10 +181,11 @@ export const onRequest = async (context: CFContext) => {
 
   let target: URL;
   try {
-    target = new URL(targetParam);
-  } catch {
-    return new Response(JSON.stringify({ error: 'Invalid url parameter' }), { 
-      status: 400,
+    target = assertSafeExternalUrl(targetParam);
+  } catch (err) {
+    const status = (err as { statusCode?: number }).statusCode || 400;
+    return new Response(JSON.stringify({ error: err instanceof Error ? err.message : 'Invalid url parameter' }), { 
+      status,
       headers: { 
         'Content-Type': 'application/json',
         'Access-Control-Allow-Origin': '*',
@@ -168,9 +270,10 @@ export const onRequest = async (context: CFContext) => {
     'Referer': referer,
   };
 
-  // Merge custom headers (they take priority)
-  Object.entries(customHeaders).forEach(([key, value]) => {
-    if (value && typeof value === 'string' && key.toLowerCase() !== 'referer') {
+  // Merge custom headers (allowlist-filtered & sanitized)
+  const safeCustom = sanitizeProxyHeaders(customHeaders);
+  Object.entries(safeCustom).forEach(([key, value]) => {
+    if (key.toLowerCase() !== 'referer') {
       upstreamHeaders[key] = value;
     }
   });
@@ -184,10 +287,9 @@ export const onRequest = async (context: CFContext) => {
   console.log(`[stream-proxy] Fetching: ${targetParam.substring(0, 80)}... with Referer: ${referer}`);
 
   try {
-    let upstreamResp = await fetch(target.toString(), {
+    let upstreamResp = await safeFetchWithRedirects(target.toString(), {
       method: 'GET',
       headers: upstreamHeaders,
-      redirect: 'follow'
     });
 
     const pathLower = target.pathname.toLowerCase();
@@ -217,10 +319,9 @@ export const onRequest = async (context: CFContext) => {
         try { retryHeaders['Origin'] = new URL(ref).origin; } catch { /* ignore */ }
 
         try {
-          const retryResp = await fetch(target.toString(), {
+          const retryResp = await safeFetchWithRedirects(target.toString(), {
             method: 'GET',
             headers: retryHeaders,
-            redirect: 'follow',
           });
 
           if (retryResp.ok) {
@@ -230,9 +331,9 @@ export const onRequest = async (context: CFContext) => {
               const preview = await retryResp.clone().text();
               if (/^#EXTM3U/m.test(preview)) {
                 upstreamResp = retryResp;
-                // Update headers param so rewritten URLs carry the working referer
+                // Update headers param so rewritten URLs carry the working referer + preserved Cookie/Origin
                 try {
-                  workingHeadersParam = btoa(JSON.stringify({ Referer: ref, Origin: new URL(ref).origin }));
+                  workingHeadersParam = btoa(JSON.stringify({ ...safeCustom, Referer: ref, Origin: new URL(ref).origin }));
                 } catch { /* ignore */ }
                 console.log(`[stream-proxy] M3U8 retry with Referer=${ref} succeeded`);
                 break;
@@ -252,17 +353,18 @@ export const onRequest = async (context: CFContext) => {
           const retryHeaders: Record<string, string> = { ...upstreamHeaders, 'Referer': ref };
           delete retryHeaders['Origin'];
           try {
-            const retryResp = await fetch(target.toString(), {
+            const retryResp = await safeFetchWithRedirects(target.toString(), {
               method: 'GET',
               headers: retryHeaders,
-              redirect: 'follow',
             });
             if (retryResp.ok) {
               const preview = await retryResp.clone().text();
               if (/^#EXTM3U/m.test(preview)) {
                 upstreamResp = retryResp;
                 try {
-                  workingHeadersParam = btoa(JSON.stringify({ Referer: ref }));
+                  const nextHeaders: Record<string, string> = { ...safeCustom, Referer: ref };
+                  delete nextHeaders['Origin'];
+                  workingHeadersParam = btoa(JSON.stringify(nextHeaders));
                 } catch { /* ignore */ }
                 console.log(`[stream-proxy] M3U8 retry (no-origin) with Referer=${ref} succeeded`);
                 break;
@@ -293,27 +395,39 @@ export const onRequest = async (context: CFContext) => {
                    contentType.toLowerCase().includes('x-mpegurl') ||
                    isM3U8File;
 
-    // ── Handle HTML responses for segments (CDN error page with 200 OK) ──
+    // ── Handle HTML responses for segments (allow disguised .html TS/PNG-TS segments) ──
     if (looksLikeSegment && contentType.toLowerCase().includes('text/html')) {
-      // Retry with different referers before giving up
-      let htmlRetried = false;
-      for (const ref of refererCandidates) {
-        const retryHeaders: Record<string, string> = { ...upstreamHeaders, 'Referer': ref };
-        try { retryHeaders['Origin'] = new URL(ref).origin; } catch { /* ignore */ }
+      let isDisguisedSegment = false;
+      if (pathLower.endsWith('.html')) {
         try {
-          const retryResp = await fetch(target.toString(), {
-            method: 'GET',
-            headers: retryHeaders,
-            redirect: 'follow',
-          });
-          const retryCt = (retryResp.headers.get('content-type') || '').toLowerCase();
-          if (retryResp.ok && !retryCt.includes('text/html')) {
-            upstreamResp = retryResp;
-            htmlRetried = true;
-            console.log(`[stream-proxy] HTML segment retry with Referer=${ref} succeeded`);
-            break;
-          }
-        } catch { /* ignore */ }
+          const buf = new Uint8Array(await upstreamResp.clone().arrayBuffer());
+          const isTs = buf.length > 0 && buf[0] === 0x47;
+          const isPng = buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+          isDisguisedSegment = isTs || isPng;
+        } catch {
+          isDisguisedSegment = false;
+        }
+      }
+
+      let htmlRetried = isDisguisedSegment;
+      if (!htmlRetried) {
+        for (const ref of refererCandidates) {
+          const retryHeaders: Record<string, string> = { ...upstreamHeaders, 'Referer': ref };
+          try { retryHeaders['Origin'] = new URL(ref).origin; } catch { /* ignore */ }
+          try {
+            const retryResp = await safeFetchWithRedirects(target.toString(), {
+              method: 'GET',
+              headers: retryHeaders,
+            });
+            const retryCt = (retryResp.headers.get('content-type') || '').toLowerCase();
+            if (retryResp.ok && !retryCt.includes('text/html')) {
+              upstreamResp = retryResp;
+              htmlRetried = true;
+              console.log(`[stream-proxy] HTML segment retry with Referer=${ref} succeeded`);
+              break;
+            }
+          } catch { /* ignore */ }
+        }
       }
 
       if (!htmlRetried) {

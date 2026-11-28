@@ -75,5 +75,29 @@ tsc_errors.log
 # Lighthouse / performance reports
 lighthouse_reports/
 
-# Firebase local cache
+# Firebase local cache & service account credentials
 .firebase/
+firebase-service-account*.json
+*-service-account*.json
+serviceAccountKey*.json
+serviceAccount*.json
+google-services.json
+
+# Secret / credential files
+secrets.json
+credentials.json
+*.pem
+*.p12
+*.key
+*.pfx
+private_key*.json
+
+# Runtime data files
+trackers.json
+
+# Platform deployment leftovers
+brag-output/
+*.local.json
+
+# Docker
+docker-compose.override.yml

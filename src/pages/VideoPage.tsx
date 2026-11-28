@@ -463,7 +463,16 @@ const VideoPage = () => {
                       <div className="md:col-span-2 space-y-4">
                         <div>
                           <div className="prose prose-invert max-w-none">
-                          <p className="text-gray-300 text-sm leading-relaxed" dangerouslySetInnerHTML={{ __html: anime.synopsis || '' }}></p>
+                          <p className="text-gray-300 text-sm leading-relaxed whitespace-pre-line">
+                            {(anime.synopsis || '')
+                              .replace(/<br\s*\/?>/gi, '\n')
+                              .replace(/<[^>]+>/g, '')
+                              .replace(/&amp;/g, '&')
+                              .replace(/&lt;/g, '<')
+                              .replace(/&gt;/g, '>')
+                              .replace(/&quot;/g, '"')
+                              .replace(/&#0*39;/g, "'")}
+                          </p>
                         </div>
                         </div>
                         

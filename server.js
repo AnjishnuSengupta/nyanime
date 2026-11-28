@@ -1,6 +1,6 @@
 /**
  * Express server for Render deployment
- * Uses Consumet provider adapters for anime metadata/sources
+ * Uses tiered direct HLS/MP4, WebTorrent, and embed stream providers
  * Serves static files and proxies stream requests to bypass CORS
  */
 import 'dotenv/config';
@@ -19,7 +19,6 @@ import dns from 'node:dns';
 import https from 'https';
 import http from 'http';
 import os from 'os';
-import zlib from 'node:zlib';
 import compression from 'compression';
 import helmet from 'helmet';
 import WebTorrent from 'webtorrent';
@@ -27,6 +26,18 @@ import WebTorrent from 'webtorrent';
 const WebTorrentClass = WebTorrent.WebTorrent || WebTorrent;
 import crypto from 'crypto';
 import ffmpegPath from '@ffmpeg-installer/ffmpeg';
+import {
+  assertSafeExternalUrl,
+  createSafeLookup,
+  sanitizeProxyHeaders,
+  isPositiveIntString,
+  isSafeSlug,
+  parseByteRange,
+} from './server/utils/ssrfGuard.js';
+import {
+  resolveAllProviders,
+  resolveAnimeMetadata,
+} from './server/providers/index.js';
 
 
 
@@ -148,43 +159,8 @@ const agentOptions = {
   autoSelectFamilyAttemptTimeout: 2500,
 };
 
-// Replace global agents BEFORE importing aniwatch,
-// so the library picks up our patched DNS resolution.
 http.globalAgent = new http.Agent(agentOptions);
 https.globalAgent = new https.Agent(agentOptions);
-
-// Cache for resolved streaming links and metadata (TTL: 1 hour)
-const LINK_CACHE = new Map();
-const CACHE_TTL = 60 * 60 * 1000;
-
-function getCached(key) {
-  const entry = LINK_CACHE.get(key);
-  if (!entry) return null;
-  if (Date.now() > entry.expiry) {
-    LINK_CACHE.delete(key);
-    return null;
-  }
-  return entry.value;
-}
-
-function setCached(key, value) {
-  LINK_CACHE.set(key, {
-    value,
-    expiry: Date.now() + CACHE_TTL,
-  });
-}
-
-// Permissive HTTPS agent for external APIs (handles SSL certificate issues)
-// Only used for metadata APIs (Jikan, Consumet), not security-critical
-const permissiveHttpsAgent = new https.Agent({
-  ...agentOptions,
-  rejectUnauthorized: false,
-});
-
-// Dynamic import: optional legacy scraper package.
-// Keep startup resilient when aniwatch is intentionally removed.
-let HiAnime = null;
-// Removed legacy HiAnime import
 
 function formatBytes(bytes, decimals = 2) {
   if (!+bytes) return '0 Bytes';
@@ -195,44 +171,9 @@ function formatBytes(bytes, decimals = 2) {
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
 }
 
-
-// ============================================================================
-// PYTHON MICROSERVICES INTEGRATION (Single Instance Consolidation)
-// ============================================================================
-// Automatically spawn internal Python microservices inside the Node.js container
-// to bypass Cloudflare using curl_cffi, without needing separate Render instances.
-if (process.env.NODE_ENV === 'production') {
-  const venvPython = fs.existsSync(path.join(__dirname, 'venv', 'bin', 'python3'))
-    ? path.join(__dirname, 'venv', 'bin', 'python3')
-    : 'python3';
-
-  function spawnPythonService(dirName, port) {
-    console.log(`[system] Spawning Python service ${dirName} on port ${port}...`);
-    const proc = spawn(venvPython, ['-m', 'uvicorn', 'main:app', '--host', '127.0.0.1', '--port', port.toString()], {
-      cwd: path.join(__dirname, dirName),
-      env: { ...process.env, PORT: port.toString() }
-    });
-
-    proc.stdout.on('data', (d) => console.log(`[${dirName}] ${d.toString().trim()}`));
-    proc.stderr.on('data', (d) => console.error(`[${dirName}] ${d.toString().trim()}`));
-    proc.on('error', (err) => console.error(`[${dirName}] Failed to spawn Python service: ${err.message}. Ensure Python 3 is installed in this environment.`));
-    proc.on('close', (code) => console.log(`[${dirName}] Exited with code ${code}`));
-    return proc;
-  }
-
-  // Spawn Anipy API on port 8001 and AnimeKAI API on port 8002
-  spawnPythonService('anipy_api_service', 8001);
-  spawnPythonService('animekai_api_service', 8002);
-
-  // Override environment variables to point to the local child processes
-  process.env.ANIPY_API_URL = 'http://127.0.0.1:8001';
-  process.env.ANIMEKAI_API_URL = 'http://127.0.0.1:8002';
-}
-
 const app = express();
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
-// Removed hianime scraper initialization
 
 
 // Transient network error codes that should trigger retries
@@ -267,7 +208,7 @@ async function withRetry(fn, { retries = 2, delay = 800, label = '' } = {}) {
 app.set('trust proxy', 1);
 
 
-// MegaCloud ecosystem domains (including AnimeKAI CDN domains)
+// MegaCloud embed/CDN domains (used for MegaPlay referer fallback)
 const MEGACLOUD_DOMAINS = [
   'megacloud', 'haildrop', 'rapid-cloud', 'megaup',
   'lightningspark', 'sunshinerays', 'surfparadise',
@@ -275,165 +216,9 @@ const MEGACLOUD_DOMAINS = [
   'bcdn', 'b-cdn', 'bunny', 'mcloud', 'fogtwist',
   'statics', 'mgstatics', 'lasercloud', 'cloudrax',
   'stormshade', 'thunderwave', 'raincloud', 'snowfall',
-  'rainveil', 'thunderstrike', 'sunburst', 'clearskyline',  // CDN domains including thunderstrike77.online, sunburst93.live, clearskyline88.online
-  'crimsonstorm', 'netmagcdn',  // Additional MegaCloud CDN domains observed in the wild
-  'hub26link', 'hub27link', 'hub28link', 'hub29link', 'hub30link',  // AnimeKAI CDN domains
-  'net22lab', 'net23lab', 'net24lab', 'net25lab',  // MegaUp CDN streaming domains
-  'dev23app', 'dev24app', 'shop21pro', 'shop22pro',  // Miruro/MegaUp CDN streaming domains
-  'gqv', 'rrr',  // MegaUp subdomain prefixes
+  'rainveil', 'thunderstrike', 'sunburst', 'clearskyline',
+  'crimsonstorm', 'netmagcdn',
 ];
-
-const MIRURO_PIPE_URL = process.env.MIRURO_PIPE_URL || 'https://www.miruro.online/api/secure/pipe';
-const MIRURO_PIPE_HEADERS = {
-  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-  'Referer': 'https://www.miruro.online/',
-};
-
-function base64UrlEncode(value) {
-  return Buffer.from(String(value))
-    .toString('base64')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/g, '');
-}
-
-function base64UrlDecodeToBuffer(value) {
-  const normalized = String(value).replace(/-/g, '+').replace(/_/g, '/');
-  const padded = normalized + '==='.slice((normalized.length + 3) % 4);
-  return Buffer.from(padded, 'base64');
-}
-
-function base64UrlDecodeToString(value) {
-  return base64UrlDecodeToBuffer(value).toString('utf-8');
-}
-
-function miruroTranslateId(encodedId) {
-  if (!encodedId || typeof encodedId !== 'string') return encodedId;
-  try {
-    const decoded = base64UrlDecodeToString(encodedId);
-    return decoded.includes(':') ? decoded : encodedId;
-  } catch {
-    return encodedId;
-  }
-}
-
-function miruroDeepTranslate(obj) {
-  if (Array.isArray(obj)) {
-    return obj.map((item) => miruroDeepTranslate(item));
-  }
-  if (obj && typeof obj === 'object') {
-    for (const [key, value] of Object.entries(obj)) {
-      if (key === 'id' && typeof value === 'string') {
-        obj[key] = miruroTranslateId(value);
-      } else if (value && typeof value === 'object') {
-        obj[key] = miruroDeepTranslate(value);
-      }
-    }
-  }
-  return obj;
-}
-
-function miruroInjectSourceSlugs(data, anilistId) {
-  const providers = data?.providers || {};
-  for (const [providerName, providerData] of Object.entries(providers)) {
-    if (!providerData || typeof providerData !== 'object') continue;
-    let episodes = providerData.episodes;
-    if (!episodes || typeof episodes !== 'object') {
-      if (Array.isArray(episodes)) {
-        providerData.episodes = { sub: episodes };
-        episodes = providerData.episodes;
-      } else {
-        continue;
-      }
-    }
-
-    for (const [category, epList] of Object.entries(episodes)) {
-      if (!Array.isArray(epList)) continue;
-      for (const ep of epList) {
-        if (!ep || typeof ep !== 'object') continue;
-        if (typeof ep.id !== 'string' || ep.number === undefined) continue;
-        const origId = ep.id;
-        const prefix = origId.includes(':') ? origId.split(':')[0] : origId;
-        ep.id = `watch/${providerName}/${anilistId}/${category}/${prefix}-${ep.number}`;
-      }
-    }
-  }
-  return data;
-}
-
-async function miruroPipeRequest(payload) {
-  const encoded = base64UrlEncode(JSON.stringify(payload));
-  const url = `${MIRURO_PIPE_URL}?e=${encodeURIComponent(encoded)}`;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15000);
-  try {
-    const response = await fetch(url, { headers: MIRURO_PIPE_HEADERS, signal: controller.signal });
-    const text = await response.text();
-    if (!response.ok) {
-      throw new Error(`Miruro pipe ${response.status}: ${text.slice(0, 160)}`);
-    }
-    const compressed = base64UrlDecodeToBuffer(text.trim());
-    const decoded = zlib.gunzipSync(compressed).toString('utf-8');
-    return JSON.parse(decoded);
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
-
-async function miruroFetchRawEpisodes(anilistId) {
-  const payload = {
-    path: 'episodes',
-    method: 'GET',
-    query: { anilistId },
-    body: null,
-    version: '0.1.0',
-  };
-  const data = await miruroPipeRequest(payload);
-  return miruroDeepTranslate(data);
-}
-
-async function miruroFetchEpisodesWithSlugs(anilistId) {
-  const data = await miruroFetchRawEpisodes(anilistId);
-  return miruroInjectSourceSlugs(data, anilistId);
-}
-
-async function miruroFetchSources({ episodeId, provider, anilistId, category }) {
-  const encodedEpisodeId = base64UrlEncode(episodeId);
-  const payload = {
-    path: 'sources',
-    method: 'GET',
-    query: { episodeId: encodedEpisodeId, provider, category, anilistId },
-    body: null,
-    version: '0.1.0',
-  };
-  const data = await miruroPipeRequest(payload);
-  return miruroDeepTranslate(data);
-}
-
-async function miruroFetchWatchSources(provider, anilistId, category, slug) {
-  const data = await miruroFetchRawEpisodes(anilistId);
-  const provData = data?.providers?.[provider] || {};
-  const epList = provData?.episodes?.[category] || [];
-  let targetId = null;
-  for (const ep of epList) {
-    if (!ep?.id || ep.number === undefined) continue;
-    const prefix = String(ep.id).includes(':') ? String(ep.id).split(':')[0] : String(ep.id);
-    const generated = `${prefix}-${ep.number}`;
-    if (generated === slug) {
-      targetId = ep.id;
-      break;
-    }
-  }
-  if (!targetId) {
-    throw new Error(`Miruro episode slug not found: ${slug}`);
-  }
-  return miruroFetchSources({ episodeId: targetId, provider, anilistId, category });
-}
-
-function getRenderServiceUrl(serviceName) {
-  if (!process.env.RENDER_EXTERNAL_URL) return '';
-  return `https://${serviceName}.onrender.com`;
-}
 
 function getRefererForHost(hostname, customReferer) {
   if (customReferer) return customReferer;
@@ -455,7 +240,13 @@ function getRefererForHost(hostname, customReferer) {
   if (host.includes('gogoanime') || host.includes('gogocdn')) {
     return 'https://gogoanime.cl/';
   }
-  
+
+  if (host.includes('zokoanime')) return 'https://zokoanime.video/';
+  if (host.includes('anv.to')) return 'https://anv.to/';
+  if (host.includes('shonen.to')) return 'https://shonen.to/';
+  if (host.includes('uqload')) return 'https://uqload.vc/';
+  if (host.includes('animeheaven')) return 'https://animeheaven.me/';
+
   return 'https://megacloud.blog/';
 }
 
@@ -465,26 +256,33 @@ function getRefererForHost(hostname, customReferer) {
  * Follows redirects up to maxRedirects times.
  */
 function proxyRequest(urlStr, headers, maxRedirects = 10) {
-  return new Promise((resolve, reject) => {
-    const url = new URL(urlStr);
+  return assertSafeExternalUrl(urlStr).then((url) => new Promise((resolve, reject) => {
     const mod = url.protocol === 'https:' ? https : http;
-    
+    const baseAgent = url.protocol === 'https:' ? https.globalAgent : http.globalAgent;
+    const safeLookup = createSafeLookup(baseAgent.options?.lookup || dns.lookup);
+
     const opts = {
       hostname: url.hostname,
       port: url.port || undefined,
       path: url.pathname + url.search,
       method: 'GET',
       headers: headers,
-      agent: url.protocol === 'https:' ? https.globalAgent : http.globalAgent,
+      agent: baseAgent,
+      lookup: safeLookup,
     };
-    
+
     const req = mod.request(opts, (incomingRes) => {
       if (incomingRes.statusCode >= 300 && incomingRes.statusCode < 400 && incomingRes.headers.location && maxRedirects > 0) {
         incomingRes.resume(); // drain redirect body
-        const redirectUrl = new URL(incomingRes.headers.location, urlStr).toString();
+        let redirectUrl;
+        try {
+          redirectUrl = new URL(incomingRes.headers.location, urlStr).toString();
+        } catch (err) {
+          return reject(err);
+        }
         return proxyRequest(redirectUrl, headers, maxRedirects - 1).then(resolve, reject);
       }
-      
+
       resolve({
         ok: incomingRes.statusCode >= 200 && incomingRes.statusCode < 300,
         status: incomingRes.statusCode,
@@ -494,11 +292,11 @@ function proxyRequest(urlStr, headers, maxRedirects = 10) {
         stream: incomingRes, // Node.js Readable
       });
     });
-    
+
     req.on('error', reject);
     req.setTimeout(45000, () => { req.destroy(new Error('Request timeout')); });
     req.end();
-  });
+  }));
 }
 
 /** Read Node.js Readable stream to UTF-8 string */
@@ -593,8 +391,15 @@ app.use((req, res, next) => {
 
   const forwardedProto = req.get('x-forwarded-proto');
   if (forwardedProto && forwardedProto.toLowerCase() === 'http') {
-    const host = req.get('host');
-    return res.redirect(301, `https://${host}${req.originalUrl}`);
+    const rawHost = process.env.RENDER_EXTERNAL_URL
+      ? new URL(process.env.RENDER_EXTERNAL_URL).host
+      : (req.get('host') || '');
+    const safeHost = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost) ? rawHost : '';
+    if (!safeHost) {
+      return res.status(400).json({ error: 'Invalid Host header' });
+    }
+    const safePath = '/' + String(req.originalUrl || '/').replace(/^\/+/, '');
+    return res.redirect(301, `https://${safeHost}${safePath}`);
   }
 
   res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
@@ -606,7 +411,24 @@ app.use(express.json());
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
   crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
-  contentSecurityPolicy: false, // Disable CSP to allow streaming from external CDNs
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'", "https://www.googletagmanager.com"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+      fontSrc: ["'self'", "data:", "https://fonts.gstatic.com"],
+      imgSrc: ["'self'", "data:", "https:", "blob:"],
+      connectSrc: ["'self'", "https:", "http://localhost:4000", "http://127.0.0.1:4000", "wss:", "blob:"],
+      frameSrc: ["'self'", "https://www.youtube.com", "https:"],
+      mediaSrc: ["'self'", "https:", "blob:"],
+      workerSrc: ["'self'", "blob:"],
+      objectSrc: ["'none'"],
+      baseUri: ["'self'"],
+      formAction: ["'self'"],
+      frameAncestors: ["'none'"],
+      upgradeInsecureRequests: null,
+    },
+  },
 }));
 app.use(compression());
 
@@ -809,24 +631,27 @@ const ANILIST_STATUS_MAP = {
 };
 
 async function anilistSearch(q, genre, year, status, page = 1) {
-  let filters = '';
-  if (q) filters += `, search: "${q.replace(/"/g, '\\"')}"`;
+  const variables = { page: Number(page) || 1, perPage: 25 };
+  if (q) variables.search = String(q);
   if (genre) {
-    const genres = genre.split(',').map(g => `"${g.trim()}"`).join(', ');
-    filters += `, genre_in: [${genres}]`;
+    const genres = String(genre).split(',').map(g => g.trim()).filter(Boolean);
+    if (genres.length > 0) variables.genreIn = genres;
   }
-  if (year) filters += `, seasonYear: ${parseInt(year)}`;
-  if (status && ANILIST_STATUS_MAP[status.toLowerCase()]) {
-    filters += `, status: ${ANILIST_STATUS_MAP[status.toLowerCase()]}`;
+  const parsedYear = year ? parseInt(year, 10) : NaN;
+  if (Number.isInteger(parsedYear) && parsedYear > 1900 && parsedYear < 2100) {
+    variables.seasonYear = parsedYear;
+  }
+  if (status && ANILIST_STATUS_MAP[String(status).toLowerCase()]) {
+    variables.status = ANILIST_STATUS_MAP[String(status).toLowerCase()];
   }
 
-  const query = `query($page: Int, $perPage: Int) {
+  const query = `query($page: Int, $perPage: Int, $search: String, $genreIn: [String], $seasonYear: Int, $status: MediaStatus) {
     Page(page: $page, perPage: $perPage) {
       pageInfo { total lastPage hasNextPage currentPage }
-      media(type: ANIME, sort: [SEARCH_MATCH] ${filters}) { ${ANILIST_MEDIA_FIELDS} }
+      media(type: ANIME, sort: [SEARCH_MATCH], search: $search, genre_in: $genreIn, seasonYear: $seasonYear, status: $status) { ${ANILIST_MEDIA_FIELDS} }
     }
   }`;
-  const data = await anilistBrowseFetch(query, { page, perPage: 25 });
+  const data = await anilistBrowseFetch(query, variables);
   const anime = (data.Page?.media || []).map(formatAniListToAnimeData);
   const pageInfo = data.Page?.pageInfo || {};
   return {
@@ -843,21 +668,21 @@ async function anilistFetchSimilar(malId) {
   const infoQuery = `query($malId: Int) {
     Media(idMal: $malId, type: ANIME) { id genres }
   }`;
-  const infoData = await anilistBrowseFetch(infoQuery, { malId: parseInt(malId) });
+  const infoData = await anilistBrowseFetch(infoQuery, { malId: parseInt(malId, 10) });
   const genres = infoData.Media?.genres || [];
   if (genres.length === 0) return [];
 
   // Step 2: Fetch popular anime in those genres, excluding the original
-  const anilistId = infoData.Media?.id;
-  const genreFilter = genres.slice(0, 3).map(g => `"${g}"`).join(', ');
-  const query = `query($page: Int, $perPage: Int) {
+  const anilistId = infoData.Media?.id || 0;
+  const genreIn = genres.slice(0, 3);
+  const query = `query($page: Int, $perPage: Int, $genreIn: [String], $idNot: Int) {
     Page(page: $page, perPage: $perPage) {
-      media(type: ANIME, genre_in: [${genreFilter}], sort: [POPULARITY_DESC], id_not: ${anilistId || 0}) {
+      media(type: ANIME, genre_in: $genreIn, sort: [POPULARITY_DESC], id_not: $idNot) {
         ${ANILIST_MEDIA_FIELDS}
       }
     }
   }`;
-  const data = await anilistBrowseFetch(query, { page: 1, perPage: 5 });
+  const data = await anilistBrowseFetch(query, { page: 1, perPage: 5, genreIn, idNot: anilistId });
   return (data.Page?.media || []).map(formatAniListToAnimeData);
 }
 
@@ -1087,6 +912,9 @@ app.get('/api/browse/search', async (req, res) => {
 // Similar anime (recommendations)
 app.get('/api/browse/similar/:malId', async (req, res) => {
   const { malId } = req.params;
+  if (!isPositiveIntString(malId)) {
+    return res.status(400).json({ error: 'Invalid malId parameter' });
+  }
   const cacheKey = `similar:${malId}`;
 
   await serveBrowseCategory(
@@ -1106,6 +934,9 @@ app.get('/api/browse/similar/:malId', async (req, res) => {
 // Anime by ID (single anime detail)
 app.get('/api/browse/anime/:malId', async (req, res) => {
   const { malId } = req.params;
+  if (!isPositiveIntString(malId)) {
+    return res.status(400).json({ error: 'Invalid malId parameter' });
+  }
   const cacheKey = `anime:${malId}`;
 
   // 1. Fresh cache
@@ -1189,6 +1020,9 @@ const MAPPING_CACHE_TTL = 30 * 60 * 1000;
 
 app.get('/api/anime/:anilistId/episodes', async (req, res) => {
   let anilistId = req.params.anilistId;
+  if (!isPositiveIntString(anilistId)) {
+    return res.status(400).json({ error: 'Invalid anime ID parameter' });
+  }
   const audioType = req.query.audio === 'dub' ? 'dub' : 'sub';
   
   // Nyanime frontend passes Jikan MAL ID. Map it to AniList ID.
@@ -1321,34 +1155,11 @@ app.get('/api/anime/:anilistId/episodes', async (req, res) => {
     console.info(`[Backend] Generating ${jikanEpisodeCount} episodes locally for "${animeTitle}"`);
     for (let i = 1; i <= jikanEpisodeCount; i++) {
       episodes.push({
-        id       : `anipy-${i}`,
+        id       : `ep-${i}`,
         number   : i,
         title    : `Episode ${i}`,
         episodeId: i
       });
-    }
-  } else if (animeTitle) {
-    // Ultimate fallback to anipy-api if count is strictly 0 (very rare)
-    try {
-      console.info(`[Anipy] Fetching fallback episodes for "${animeTitle}"`);
-      const anipyApiUrl = process.env.ANIPY_API_URL || 'http://localhost:8001';
-      const anipyUrl = `${anipyApiUrl}/episodes?title=${encodeURIComponent(animeTitle)}&title_ro=${encodeURIComponent(animeTitleRo)}&audio=${audioType}`;
-
-      const r = await fetch(anipyUrl, { signal: AbortSignal.timeout(15000) });
-      if (r.ok) {
-        const resData = await r.json();
-        if (resData.episodes && resData.episodes.length > 0) {
-          episodes = resData.episodes.map(ep => ({
-            id       : `anipy-${ep.number}`,
-            number   : ep.number,
-            title    : `Episode ${ep.number}`,
-            episodeId: ep.number
-          }));
-          console.info(`[Anipy] Got ${episodes.length} fallback episodes for "${animeTitle}"`);
-        }
-      }
-    } catch (err) {
-      console.error(`[Anipy] Fallback episodes failed for ${animeTitle}: ${err.message}`);
     }
   }
 
@@ -1420,6 +1231,9 @@ function computeNextBroadcastTimestamp(dayName, timeStr) {
 
 app.get('/api/anime/:anilistId/next-episode', async (req, res) => {
   const { anilistId } = req.params;
+  if (!isPositiveIntString(anilistId)) {
+    return res.status(400).json({ error: 'Invalid anilistId parameter' });
+  }
   const cacheKey = `next_ep:${anilistId}`;
   const cached = nextEpisodeCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < NEXT_EP_TTL) {
@@ -1594,7 +1408,7 @@ async function getNextEpisodeForId(anilistId) {
 
 app.get('/api/anime/next-episode-batch', async (req, res) => {
   const rawIds = String(req.query.ids || '');
-  const ids = rawIds.split(',').map(s => s.trim()).filter(Boolean).slice(0, 50); // cap at 50
+  const ids = rawIds.split(',').map(s => s.trim()).filter(isPositiveIntString).slice(0, 50); // cap at 50
 
   if (ids.length === 0) {
     return res.json([]);
@@ -1611,135 +1425,51 @@ app.get('/api/anime/next-episode-batch', async (req, res) => {
 
 
 // ============================================================================
-// PLAYBACK ORCHESTRATOR — Unifies MegaPlay, AllAnime, Torrents, and Subtitles
+// PLAYBACK ORCHESTRATOR — Unifies Tier 1 HLS/MP4, Torrents, Embeds & Subtitles
 // ============================================================================
 
 app.get('/api/anime/:anilistId/playback', async (req, res) => {
   const { anilistId } = req.params;
-  const { episode, titleEn, titleRo, audio, isMovie } = req.query;
+  if (!isPositiveIntString(anilistId)) {
+    return res.status(400).json({ error: 'Invalid anilistId parameter' });
+  }
+  const { episode, titleEn, titleRo, audio, isMovie, malId, totalEpisodes } = req.query;
   const audioType = audio === 'dub' ? 'dub' : 'sub';
 
-  console.info(`[playback-orchestrator] anilistId=${anilistId} episode=${episode} audio=${audioType}`);
+  console.info(`[playback-orchestrator] anilistId=${anilistId} malId=${malId || 'auto'} episode=${episode} audio=${audioType}`);
 
   const port = process.env.PORT || 3000;
   const baseUrl = `http://127.0.0.1:${port}`;
+  const safeEpisodeParam = isPositiveIntString(episode) ? String(episode) : '';
+  const epNum = parseInt(safeEpisodeParam || episode || '1', 10) || 1;
 
   try {
-    const [subRes, torrentRes, allanimeRes] = await Promise.allSettled([
-      fetch(`${baseUrl}/api/subtitles?anilistId=${anilistId}&episode=${episode}`),
-      (titleEn || titleRo) ? fetch(`${baseUrl}/api/torrent-search?${new URLSearchParams({
-        title: titleEn || titleRo || '',
-        romaji: titleRo || titleEn || '',
+    // Resolve canonical AniList/MAL metadata first so all providers & subtitle services get exact IDs
+    const meta = await resolveAnimeMetadata(anilistId, {
+      malId,
+      titleEn,
+      titleRo,
+      episodeCount: totalEpisodes,
+      isMovie: isMovie === 'true',
+    });
+
+    const subTargetId = meta.anilistId || anilistId;
+    const [subRes, torrentRes, providerRes] = await Promise.allSettled([
+      safeEpisodeParam
+        ? fetch(`${baseUrl}/api/subtitles?anilistId=${encodeURIComponent(subTargetId)}&episode=${encodeURIComponent(safeEpisodeParam)}`)
+        : Promise.resolve(new Response(JSON.stringify({ tracks: [] }), { status: 200 })),
+      (titleEn || titleRo || meta.titles.english || meta.titles.romaji) ? fetch(`${baseUrl}/api/torrent-search?${new URLSearchParams({
+        title: titleEn || meta.titles.english || titleRo || meta.titles.romaji || '',
+        romaji: titleRo || meta.titles.romaji || titleEn || meta.titles.english || '',
         episode: episode || '',
         dub: String(audioType === 'dub'),
-        isMovie: String(isMovie === 'true')
+        isMovie: String(Boolean(meta.isMovie || isMovie === 'true'))
       })}`) : Promise.reject('No title provided'),
-      (async () => {
-        try {
-          const allanimeApi = process.env.ALLANIME_API_URL || 'https://api.allanime.day/api';
-          const allanimeReferer = 'https://allmanga.to/';
-          const ALLANIME_EP_HASH = 'd405d0edd690624b66baba3068e0edc3ac90f1597d898a1ec8db4e5c43c00fec';
-
-          function aaDecrypt(tobeparsed) {
-            try {
-              
-              const key = crypto.createHash('sha256').update('Xot36i3lK3:v1').digest();
-              const buf = Buffer.from(tobeparsed, 'base64');
-              const ivBytes = buf.subarray(1, 13);
-              const iv = Buffer.concat([ivBytes, Buffer.from([0, 0, 0, 2])]);
-              const ciphertext = buf.subarray(13, buf.length - 16);
-              const decipher = crypto.createDecipheriv('aes-256-ctr', key, iv);
-              return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-            } catch (err) {
-              return '';
-            }
-          }
-
-          async function allAnimeGraphQL(query, variables) {
-            const url = `${allanimeApi}?variables=${encodeURIComponent(JSON.stringify(variables))}&query=${encodeURIComponent(query)}`;
-            const response = await fetch(url, {
-              headers: { Accept: 'application/json', Referer: allanimeReferer, 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', Origin: allanimeReferer },
-            });
-            const text = await response.text();
-            if (!response.ok) throw new Error(`AllAnime ${response.status}`);
-            return JSON.parse(text).data;
-          }
-
-          async function fetchAllAnimeSources(showId, category, episodeString) {
-            const params = new URLSearchParams();
-            params.set('variables', JSON.stringify({ showId, translationType: category, episodeString }));
-            params.set('extensions', JSON.stringify({ persistedQuery: { version: 1, sha256Hash: ALLANIME_EP_HASH } }));
-            const url = `${allanimeApi}?${params.toString()}`;
-            const response = await fetch(url, {
-              headers: { Accept: 'application/json', Referer: allanimeReferer, 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', Origin: allanimeReferer },
-            });
-            const text = await response.text();
-            if (!response.ok) return [];
-            let sourceUrls = [];
-            if (text.includes('"tobeparsed"')) {
-              const match = text.match(/"tobeparsed"\s*:\s*"([^"]+)"/);
-              if (match) {
-                const decrypted = aaDecrypt(match[1]);
-                const urlMatches = decrypted.matchAll(/"sourceUrl"\s*:\s*"([^"]+)".*?"sourceName"\s*:\s*"([^"]+)"/g);
-                for (const m of urlMatches) {
-                  sourceUrls.push({ sourceUrl: m[1].replace(/\\/g, ''), sourceName: m[2] });
-                }
-              }
-            } else {
-              try {
-                 sourceUrls = JSON.parse(text)?.data?.episode?.sourceUrls || [];
-              } catch {}
-            }
-            return sourceUrls;
-          }
-
-          const searchQuery = 'query ($search: SearchInput, $limit: Int, $page: Int, $translationType: VaildTranslationTypeEnumType, $countryOrigin: VaildCountryOriginEnumType) { shows(search: $search, limit: $limit, page: $page, translationType: $translationType, countryOrigin: $countryOrigin) { edges { _id name englishName availableEpisodesDetail } } }';
-          const titleToSearch = titleEn || titleRo;
-          if (!titleToSearch) return [];
-          
-          const allanimeData = await allAnimeGraphQL(searchQuery, {
-            search: { allowAdult: false, allowUnknown: false, query: titleToSearch },
-            limit: 3, page: 1, translationType: audioType, countryOrigin: 'ALL',
-          });
-          const edges = allanimeData?.shows?.edges || [];
-          if (edges.length === 0) return [];
-          
-          const showId = edges[0]._id;
-          const rawSources = await fetchAllAnimeSources(showId, audioType, String(episode));
-          
-          const sourcesOut = [];
-          for (const s of rawSources) {
-            let url = s.sourceUrl;
-            if (url.startsWith('--')) {
-              const hexMap = {'79':'A','7a':'B','7b':'C','7c':'D','7d':'E','7e':'F','7f':'G','70':'H','71':'I','72':'J','73':'K','74':'L','75':'M','76':'N','77':'O','68':'P','69':'Q','6a':'R','6b':'S','6c':'T','6d':'U','6e':'V','6f':'W','60':'X','61':'Y','62':'Z','59':'a','5a':'b','5b':'c','5c':'d','5d':'e','5e':'f','5f':'g','50':'h','51':'i','52':'j','53':'k','54':'l','55':'m','56':'n','57':'o','48':'p','49':'q','4a':'r','4b':'s','4c':'t','4d':'u','4e':'v','4f':'w','40':'x','41':'y','42':'z','08':'0','09':'1','0a':'2','0b':'3','0c':'4','0d':'5','0e':'6','0f':'7','00':'8','01':'9','15':'-','16':'.','67':'_','46':'~','02':':','17':'/','07':'?','1b':'#','63':'[','65':']','78':'@','19':'!','1c':'$','1e':'&','10':'(','11':')','12':'*','13':'+','14':',','03':';','05':'=','1d':'%'};
-              const hexStr = url.slice(2);
-              let result = '';
-              for (let i = 0; i < hexStr.length; i += 2) {
-                const byte = hexStr.slice(i, i + 2).toLowerCase();
-                if (byte === '--') { result += '\n'; continue; }
-                result += hexMap[byte] || '';
-              }
-              url = result.replace('clock', 'clock.json');
-              if (url.startsWith('/')) url = 'https://api.allanime.day' + url;
-            }
-            
-            sourcesOut.push({
-              url: `/stream?url=${encodeURIComponent(url)}`,
-              quality: `Server 2 (${s.sourceName})`,
-              type: url.includes('.m3u8') ? 'hls' : 'mp4',
-              isM3U8: url.includes('.m3u8'),
-              score: 95,
-              providerName: 'AllAnime Direct',
-              latency: 0,
-              tracks: []
-            });
-          }
-          return sourcesOut;
-        } catch (err) {
-          console.error('[playback-orchestrator] AllAnime Direct failed:', err.message);
-          return [];
-        }
-      })()
+      resolveAllProviders({
+        ...meta,
+        episodeNumber: epNum,
+        audioKind: audioType,
+      }),
     ]);
 
     let subtitleTracks = [];
@@ -1774,8 +1504,10 @@ app.get('/api/anime/:anilistId/playback', async (req, res) => {
         const torrentName = (t.name || t.title || '').toLowerCase();
         
         // Match strictness
-        if (titleEn && torrentName.includes(titleEn.toLowerCase())) score += 15;
-        else if (titleRo && torrentName.includes(titleRo.toLowerCase())) score += 15;
+        const cmpEn = titleEn || meta.titles.english;
+        const cmpRo = titleRo || meta.titles.romaji;
+        if (cmpEn && torrentName.includes(cmpEn.toLowerCase())) score += 15;
+        else if (cmpRo && torrentName.includes(cmpRo.toLowerCase())) score += 15;
         
         // Preferred groups bonus
         const PREFERRED_GROUPS = ['subsplease', 'erai-raws', 'judas', 'ember', 'horriblesubs'];
@@ -1786,12 +1518,9 @@ app.get('/api/anime/:anilistId/playback', async (req, res) => {
         else if (torrentName.includes('720p')) score += 5;
 
         // Hard episode filter — reject torrents that contain a DIFFERENT episode number
-        // This prevents ep 08 from appearing when the user requests ep 11
-        const epNum = Number(episode);
         const epFormatted = String(epNum).padStart(2, '0');
         const epFormatted3 = String(epNum).padStart(3, '0');
 
-        // Check if torrent name contains ANY episode-like pattern (- NN [ or _ NN _)
         const epPatternInName = torrentName.match(/[-\s_](\d{2,3})[\s_\[.(]/g);
         if (epPatternInName) {
           const hasCorrectEp = epPatternInName.some(m => {
@@ -1800,7 +1529,7 @@ app.get('/api/anime/:anilistId/playback', async (req, res) => {
           });
           if (!hasCorrectEp) {
             console.info(`[playback-orchestrator] Torrent rejected (wrong episode): ${t.name || t.title}`);
-            continue; // skip this torrent entirely
+            continue;
           }
         }
 
@@ -1816,88 +1545,36 @@ app.get('/api/anime/:anilistId/playback', async (req, res) => {
       }
     }
 
-
-
-    if (allanimeRes.status === 'fulfilled' && allanimeRes.value.length > 0) {
-      for (const s of allanimeRes.value) {
-        sources.push(s);
-      }
+    if (providerRes.status === 'fulfilled' && Array.isArray(providerRes.value) && providerRes.value.length > 0) {
+      sources.push(...providerRes.value);
     }
 
-    // Python anipy-api fallback integration
-    try {
-      const pythonTitle = titleEn || titleRo;
-      if (pythonTitle && episode) {
-        console.info(`[playback-orchestrator] Attempting anipy-api fallback for "${pythonTitle}" Ep ${episode} (${audioType})`);
-        const anipyStart = Date.now();
-        const anipyApiUrl = process.env.ANIPY_API_URL || 'http://localhost:8001';
-        
-        // Timeout 25 seconds so we don't stall the player forever if it hangs
-        // (Render instances can be slow to start, and Cloudflare bypass takes time)
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 25000);
-        
-        const response = await fetch(`${anipyApiUrl}/sources?title=${encodeURIComponent(pythonTitle)}&title_ro=${encodeURIComponent(titleRo || '')}&episode=${episode}&audio=${audioType}`, {
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-
-        if (response.ok) {
-          const anipyData = await response.json();
-          if (anipyData.sources && anipyData.sources.length > 0) {
-            console.info(`[playback-orchestrator] anipy-api returned ${anipyData.sources.length} sources`);
-            for (const src of anipyData.sources) {
-              const hParam = Object.keys(src.headers || {}).length > 0
-                ? Buffer.from(JSON.stringify(src.headers)).toString('base64') : '';
-              
-              const proxyUrl = hParam
-                ? `/stream?url=${encodeURIComponent(src.url)}&h=${hParam}`
-                : `/stream?url=${encodeURIComponent(src.url)}`;
-
-              sources.push({
-                url         : proxyUrl,
-                quality     : `Server 2 (${src.quality})`,
-                type        : src.type,
-                isM3U8      : src.isM3U8,
-                score       : src.score,
-                providerName: src.provider ? `${src.provider}-${src.quality}` : `Anipy-${src.quality}`,
-                latency     : Date.now() - anipyStart,
-                tracks      : []
-              });
-            }
-          } else {
-            console.warn(`[playback-orchestrator] anipy-api no sources: ${anipyData.error || 'Unknown error'}`);
-          }
-        }
-      }
-    } catch (err) {
-      console.error(`[playback-orchestrator] anipy-api execution failed: ${err.message}`);
-    }
-
-    const apiSources = sources.filter(s => s.type !== 'torrent');
+    const directApiSources = sources.filter(s => s.type !== 'torrent' && s.type !== 'embed');
+    const embedApiSources = sources.filter(s => s.type === 'embed');
     const torrentSources = sources.filter(s => s.type === 'torrent');
 
-    // Deduplicate API sources by providerName (keep highest score)
-    const uniqueApiSources = [];
+    // Deduplicate direct API sources by providerName (keep highest score)
+    const uniqueDirectSources = [];
     const providerSeen = new Set();
-    apiSources.sort((a, b) => b.score - a.score);
-    for (const src of apiSources) {
+    directApiSources.sort((a, b) => (b.score || 0) - (a.score || 0));
+    for (const src of directApiSources) {
       if (!src.providerName || !providerSeen.has(src.providerName)) {
-        uniqueApiSources.push(src);
+        uniqueDirectSources.push(src);
         if (src.providerName) providerSeen.add(src.providerName);
       }
     }
 
-    // Rank API sources by latency (fastest first)
-    uniqueApiSources.sort((a, b) => (a.latency || 99999) - (b.latency || 99999));
+    // Rank direct API sources by score first (HLS > MP4), then latency (fastest first)
+    uniqueDirectSources.sort((a, b) => ((b.score || 0) - (a.score || 0)) || ((a.latency || 99999) - (b.latency || 99999)));
 
-    // Assign anonymous Server X names
-    uniqueApiSources.forEach((src, idx) => {
+    // Assign anonymous Server X names across API + embed sources
+    const orderedApiAndEmbed = [...uniqueDirectSources, ...embedApiSources];
+    orderedApiAndEmbed.forEach((src, idx) => {
       src.quality = `Server ${idx + 1}`;
     });
 
     sources.length = 0;
-    sources.push(...uniqueApiSources, ...torrentSources);
+    sources.push(...uniqueDirectSources, ...torrentSources, ...embedApiSources);
 
     console.info(`[playback-orchestrator] primary=${sources[0]?.type || 'none'} secondary=${sources[1]?.type || 'none'} totalSources=${sources.length}`);
 
@@ -1916,11 +1593,8 @@ app.get('/api/anime/:anilistId/playback', async (req, res) => {
 });
 
 // ============================================================================
-// ANIWATCH API — Direct scraping via npm package (no external API needed)
-// Supports both new action-based (?action=search&q=...) and legacy path-based (?path=/api/v2/...)
-// Falls back to old hosted API on scraper errors
+// ANIWATCH COMPATIBILITY API — Powered by Jikan + Active Tiered Providers
 // ============================================================================
-
 
 app.get('/aniwatch', async (req, res) => {
   try {
@@ -1932,2156 +1606,122 @@ app.get('/aniwatch', async (req, res) => {
       return res.status(400).json({ error: 'Missing id param for this action' });
     }
 
-
-    const ID_SEPARATOR = '::';
-
-    // ═══════════════════════════════════════════════════════════════════════════
-    // AllAnime (AllManga) Configuration
-    // ═══════════════════════════════════════════════════════════════════════════
-    const allanimeApi = process.env.ALLANIME_API_URL || 'https://api.allanime.day/api';
-    const allanimeReferer = 'https://allmanga.to/';
-
-    const allanimeProvider = 'allanime';
-    const allanimeDecodeMap = {
-      '79': 'A', '7a': 'B', '7b': 'C', '7c': 'D', '7d': 'E', '7e': 'F', '7f': 'G', '70': 'H', '71': 'I', '72': 'J', '73': 'K', '74': 'L', '75': 'M', '76': 'N', '77': 'O',
-      '68': 'P', '69': 'Q', '6a': 'R', '6b': 'S', '6c': 'T', '6d': 'U', '6e': 'V', '6f': 'W', '60': 'X', '61': 'Y', '62': 'Z',
-      '59': 'a', '5a': 'b', '5b': 'c', '5c': 'd', '5d': 'e', '5e': 'f', '5f': 'g', '50': 'h', '51': 'i', '52': 'j', '53': 'k', '54': 'l', '55': 'm', '56': 'n', '57': 'o',
-      '48': 'p', '49': 'q', '4a': 'r', '4b': 's', '4c': 't', '4d': 'u', '4e': 'v', '4f': 'w', '40': 'x', '41': 'y', '42': 'z',
-      '08': '0', '09': '1', '0a': '2', '0b': '3', '0c': '4', '0d': '5', '0e': '6', '0f': '7', '00': '8', '01': '9',
-      '15': '-', '16': '.', '67': '_', '46': '~', '02': ':', '17': '/', '07': '?', '1b': '#', '63': '[', '65': ']', '78': '@', '19': '!', '1c': '$', '1e': '&', '10': '(', '11': ')', '12': '*', '13': '+', '14': ',', '03': ';', '05': '=', '1d': '%'
-    };
-
-
-    // ═══════════════════════════════════════════════════════════════════════════
-    // AnimeKAI Provider Configuration
-    // Use hosted backend API for production, direct scraping for local dev
-    // ═══════════════════════════════════════════════════════════════════════════
-    const ANIMEKAI_PROVIDER = 'animekai';
-    const renderAnimeKaiUrl = getRenderServiceUrl('animekai-api');
-    const renderMiruroUrl = getRenderServiceUrl('miruro-api');
-    const hostName = String(req.hostname || '');
-    const hostHeader = String(req.get('host') || '');
-    const isLocalRequest =
-      hostName.includes('localhost') ||
-      hostName === '127.0.0.1' ||
-      hostHeader.includes('localhost') ||
-      hostHeader.includes('127.0.0.1');
-    const localAnimeKaiUrl = isLocalRequest ? 'http://localhost:8789' : '';
-    const localMiruroUrl = isLocalRequest ? 'http://localhost:8000' : '';
-    const ANIMEKAI_API_URL = (isLocalRequest && localAnimeKaiUrl)
-      ? localAnimeKaiUrl
-      : (process.env.ANIMEKAI_API_URL || renderAnimeKaiUrl);
-    console.log(`[Server] ANIMEKAI_API_URL: ${ANIMEKAI_API_URL}`);
-    const MIRURO_API_URL = (isLocalRequest && localMiruroUrl)
-      ? localMiruroUrl
-      : (process.env.MIRURO_API_URL || renderMiruroUrl);
-    console.log(`[Server] MIRURO_API_URL: ${MIRURO_API_URL}`);
-    if (!ANIMEKAI_API_URL) {
-      console.warn('[PROD WARNING] ANIMEKAI_API_URL is not set. Falling back to direct scraping, which is often blocked on Render/datacenter IPs.');
-    }
-    const ANIMEKAI_URL = 'https://anikai.to';
-    const ANIMEKAI_SEARCH_URL = 'https://anikai.to/ajax/anime/search';
-    const ANIMEKAI_EPISODES_URL = 'https://anikai.to/ajax/episodes/list';
-    const ANIMEKAI_SERVERS_URL = 'https://anikai.to/ajax/links/list';
-    const ANIMEKAI_LINKS_VIEW_URL = 'https://anikai.to/ajax/links/view';
-    const ENCDEC_URL = 'https://enc-dec.app/api/enc-kai';
-    const ENCDEC_DEC_KAI = 'https://enc-dec.app/api/dec-kai';
-    const ENCDEC_DEC_MEGA = 'https://enc-dec.app/api/dec-mega';
-
-    const ANIMEKAI_HEADERS = {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-      'Accept-Language': 'en-US,en;q=0.5',
-    };
-
-
-    const ANIMEKAI_AJAX_HEADERS = {
-      ...ANIMEKAI_HEADERS,
-      'X-Requested-With': 'XMLHttpRequest',
-      'Accept': 'application/json, text/javascript, */*; q=0.01',
-    };
-
-    // Helper: Call AnimeKAI backend API if available
-    async function callAnimeKaiApi(endpoint, params = {}) {
-      console.log(`[callAnimeKaiApi] ${endpoint}`);
-      if (!ANIMEKAI_API_URL) {
-        console.error('[callAnimeKaiApi] ANIMEKAI_API_URL is not set');
-        return null;
-      }
-      try {
-        const url = new URL(endpoint, ANIMEKAI_API_URL);
-        Object.entries(params).forEach(([key, value]) => {
-          if (value !== undefined && value !== null) {
-            url.searchParams.set(key, value);
-          }
-        });
-        
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 8000); // 8s — fail fast to direct scraping fallback
-        
-        const response = await fetch(url.toString(), {
-          headers: { 'Accept': 'application/json' },
-          signal: controller.signal,
-        });
-        
-        clearTimeout(timeoutId);
-        
-        if (!response.ok) {
-          const errorText = await response.text();
-          console.error(`[callAnimeKaiApi] HTTP Error: ${response.status} ${errorText.slice(0, 200)}`);
-          throw new Error(`AnimeKAI API returned ${response.status}`);
-        }
-        
-        const data = await response.json();
-        // Don't log full response body — can be very large
-        if (data.success && data.data) {
-          return data.data;
-        }
-        console.log(`[callAnimeKaiApi] API returned success=false or no data:`, data);
-        return null;
-      } catch (err) {
-        console.error('[AnimeKAI API] Call failed:', err.message);
-        return null;
-      }
-    }
-
-
-    // Helper: Call Miruro backend API if available
-    async function callMiruroApi(endpoint, params = {}) {
-      if (!MIRURO_API_URL) {
-        return await callMiruroDirect(endpoint);
-      }
-      
-      try {
-        const url = new URL(endpoint, MIRURO_API_URL);
-        Object.entries(params).forEach(([key, value]) => {
-          if (value !== undefined && value !== null) {
-            url.searchParams.set(key, value);
-          }
-        });
-        
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 30000);
-        
-        const response = await fetch(url.toString(), {
-          headers: { 'Accept': 'application/json' },
-          signal: controller.signal,
-        });
-        
-        clearTimeout(timeoutId);
-        
-        if (!response.ok) {
-          throw new Error(`Miruro API returned ${response.status}`);
-        }
-        
-        return await response.json();
-      } catch (err) {
-        console.error('[Miruro API] Call failed:', err.message);
-        return await callMiruroDirect(endpoint);
-      }
-    }
-
-    async function callMiruroDirect(endpoint) {
-      try {
-        if (endpoint.startsWith('/episodes/')) {
-          const rawId = endpoint.slice('/episodes/'.length);
-          const anilistId = parseInt(rawId, 10);
-          if (!Number.isNaN(anilistId)) {
-            return await miruroFetchEpisodesWithSlugs(anilistId);
-          }
-        }
-
-        if (endpoint.startsWith('/watch/')) {
-          const parts = endpoint.split('/').filter(Boolean);
-          if (parts.length >= 5) {
-            const provider = parts[1];
-            const anilistId = parseInt(parts[2], 10);
-            const category = parts[3];
-            const slug = parts.slice(4).join('/');
-            if (!Number.isNaN(anilistId)) {
-              return await miruroFetchWatchSources(provider, anilistId, category, slug);
-            }
-          }
-        }
-      } catch (err) {
-        console.error('[Miruro Direct] Call failed:', err.message);
-      }
-      return null;
-    }
-
-    // Helper: Sanitize media URL
-    function sanitizeAnimeKaiMediaUrl(value) {
-      if (typeof value !== 'string') return '';
-      let url = value.trim().replace(/^['"]|['"]$/g, '');
-      if (!url) return '';
-      const replaceIdx = url.indexOf('.replace(');
-      if (replaceIdx > 0) url = url.slice(0, replaceIdx);
-      try {
-        return new URL(url).toString();
-      } catch {
-        return '';
-      }
-    }
-
-    // Helper: Check if provider is known
-    function isKnownAnimeKaiProvider(value) {
-      return value === ANIMEKAI_PROVIDER;
-    }
-
-    // AnimeKAI token encoding via enc-dec.app
-    async function encodeAnimeKaiToken(text) {
-      const maxRetries = 3;
-      for (let attempt = 1; attempt <= maxRetries; attempt++) {
-        try {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 10000);
-          const response = await fetch(`${ENCDEC_URL}?text=${encodeURIComponent(text)}`, { 
-            headers: ANIMEKAI_HEADERS,
-            signal: controller.signal 
-          });
-          clearTimeout(timeoutId);
-          const data = await response.json();
-          if (data.status === 200 && data.result) {
-            return data.result;
-          }
-        } catch (err) {
-          console.error(`[AnimeKAI] Token encoding failed (attempt ${attempt}/${maxRetries}):`, err.message);
-          if (attempt === maxRetries) return null;
-          await new Promise(r => setTimeout(r, 1000 * attempt));
-        }
-      }
-      return null;
-    }
-
-    // Decrypt AnimeKAI embedded URL response (POST method with JSON body)
-    async function decodeAnimeKaiResponse(encrypted) {
-      try {
-        const response = await fetch(ENCDEC_DEC_KAI, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...ANIMEKAI_HEADERS
-          },
-          body: JSON.stringify({ text: encrypted })
-        });
-        const data = await response.json();
-        if (data.status !== 200) return null;
-        if (typeof data.result === 'object') return data.result;
-        return JSON.parse(data.result);
-      } catch (err) {
-        console.error('[AnimeKAI] Decryption failed:', err.message);
-        return null;
-      }
-    }
-
-    // Vidsrc fallback for absolute reliability (last resort)
-    async function vidsrcSource(malId, episodeNum) {
-      if (!malId || !episodeNum) return null;
-      const embedUrl = `https://vidsrc.me/embed/anime?mal_id=${malId}&episode=${episodeNum}`;
-      return {
-        embedUrl,
-        sources: [],
-        tracks: [],
-        provider: 'vidsrc',
-      };
-    }
-
-    // Decrypt mega/megacloud media response using enc-dec.app
-    async function decodeMegaResponse(encrypted) {
-      try {
-        const response = await fetch(ENCDEC_DEC_MEGA, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...ANIMEKAI_HEADERS
-          },
-          body: JSON.stringify({
-            text: encrypted,
-            agent: ANIMEKAI_HEADERS['User-Agent']
-          })
-        });
-        const data = await response.json();
-        if (data.status !== 200) return null;
-        if (typeof data.result === 'object') return data.result;
-        return JSON.parse(data.result);
-      } catch (err) {
-        console.error('[AnimeKAI] Mega decryption failed:', err.message);
-        return null;
-      }
-    }
-
-    // Parse HTML to extract info spans (sub/dub counts, type)
-    function parseAnimeKaiInfoSpans(html) {
-      if (!html) return { sub: '', dub: '', type: '' };
-      const subMatch = html.match(/<span class="sub">.*?<\/svg>(\d+)<\/span>/);
-      const dubMatch = html.match(/<span class="dub">.*?<\/svg>(\d+)<\/span>/);
-      const typeMatch = html.match(/<b>(TV|MOVIE|OVA|ONA|SPECIAL|MUSIC)<\/b>/i);
-      return {
-        sub: subMatch ? subMatch[1] : '',
-        dub: dubMatch ? dubMatch[1] : '',
-        type: typeMatch ? typeMatch[1].toUpperCase() : 'TV',
-      };
-    }
-
-    // Helper: find best matching anime from AnimeKAI search results
-    function findBestAnimeKaiMatch(targetTitle, results) {
-      if (!results || results.length === 0) return null;
-      const normalize = (str) => str.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
-      const tokenize = (str) => normalize(str).split(/\s+/).filter(t => t.length >= 2);
-      const target = normalize(targetTitle);
-      const targetTokens = tokenize(targetTitle);
-      let bestMatch = null;
-      let maxScore = 0;
-      for (const res of results) {
-        const name = normalize(res.name);
-        const nameTokens = tokenize(res.name);
-        let score = 0;
-        // Exact match
-        if (name === target) score = 100;
-        // Contains full target
-        else if (name.includes(target)) score = 50;
-        else if (target.includes(name)) score = 40;
-        // Token-based matching: how many target words appear in the result name
-        if (targetTokens.length > 0 && score < 100) {
-          const overlap = targetTokens.filter(t => nameTokens.includes(t)).length;
-          const ratio = overlap / targetTokens.length;
-          const tokenScore = Math.round(ratio * 80);
-          // Bonus for all tokens matching
-          if (ratio === 1) score = Math.max(score, tokenScore + 20);
-          else if (ratio >= 0.6) score = Math.max(score, tokenScore);
-        }
-        if (score > maxScore) {
-          maxScore = score;
-          bestMatch = res;
-        }
-      }
-      // Return best match only if we have reasonable confidence
-      return maxScore >= 20 ? bestMatch : (results.length > 0 ? results[0] : null);
-    }
-
-    // AnimeKAI search - uses backend API if available, otherwise direct scraping
-
-    async function animeKaiSearch(query) {
-      console.log(`[AnimeKAI] Searching for: "${query}"`);
-      if (ANIMEKAI_API_URL) {
-        try {
-          console.log(`[AnimeKAI] Calling API: ${ANIMEKAI_API_URL}/aniwatch/search?q=${encodeURIComponent(query)}`);
-          const apiResult = await callAnimeKaiApi('/aniwatch/search', { q: query, page: 1 });
-          if (apiResult?.animes && apiResult.animes.length > 0) {
-            console.log(`[AnimeKAI] API returned ${apiResult.animes.length} results`);
-            return apiResult.animes;
-          }
-          console.warn(`[AnimeKAI] API returned no results for "${query}"`);
-        } catch (err) {
-          console.error(`[AnimeKAI] API search failed for "${query}":`, err.message);
-        }
-      }
-      
-      // Fallback to direct scraping
-      try {
-        console.log(`[AnimeKAI] Falling back to direct scraping for "${query}"`);
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 15000);
-        
-        const response = await fetch(`${ANIMEKAI_SEARCH_URL}?keyword=${encodeURIComponent(query)}`, {
-          headers: ANIMEKAI_AJAX_HEADERS,
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-        
-        const data = await response.json();
-        if (data.status !== 'ok' || !data.result?.html) {
-          console.warn(`[AnimeKAI] Scraping returned no results for "${query}"`);
-          return [];
-        }
-
-        const html = data.result.html;
-        const results = [];
-        const itemRegex = /<a class="aitem" href="([^"]+)"[^>]*>[\s\S]*?<img src="([^"]+)"[\s\S]*?<h6 class="title"[^>]*data-jp="([^"]*)"[^>]*>([^<]+)<\/h6>[\s\S]*?<div class="info">([\s\S]*?)<\/div>/g;
-        
-        let match;
-        while ((match = itemRegex.exec(html)) !== null) {
-          const [, href, poster, jpTitle, title, infoHtml] = match;
-          const slug = href.replace('/watch/', '');
-          const info = parseAnimeKaiInfoSpans(infoHtml);
-          
-          results.push({
-            id: `${ANIMEKAI_PROVIDER}${ID_SEPARATOR}${slug}`,
-            name: title.trim(),
-            jname: jpTitle,
-            poster: poster,
-            type: info.type,
-            episodes: {
-              sub: info.sub ? parseInt(info.sub) : 0,
-              dub: info.dub ? parseInt(info.dub) : 0,
-            },
-          });
-        }
-        console.log(`[AnimeKAI] Scraping found ${results.length} results for "${query}"`);
-        return results;
-      } catch (err) {
-        console.error(`[AnimeKAI] Scraping search failed for "${query}":`, err.message);
-        return [];
-      }
-
-    }
-    
-    // AnimeKAI get anime info from watch page - uses backend API if available
-
-    // AnimeKAI get anime info from watch page - uses backend API if available
-    async function animeKaiInfo(slug) {
-      // Try backend API first
-      if (ANIMEKAI_API_URL) {
-        const apiResult = await callAnimeKaiApi('/aniwatch/info', { id: `${ANIMEKAI_PROVIDER}${ID_SEPARATOR}${slug}` });
-        if (apiResult) {
-          return {
-            aniId: apiResult.aniId || apiResult.id || slug,
-            title: apiResult.name,
-            jname: apiResult.jname,
-            description: apiResult.description,
-            poster: apiResult.poster,
-            sub: apiResult.stats?.episodes?.sub || 0,
-            dub: apiResult.stats?.episodes?.dub || 0,
-            type: apiResult.stats?.type,
-            status: apiResult.stats?.status,
-            genres: apiResult.genres || [],
-          };
-        }
-      }
-      
-      // Fallback to direct scraping
-      try {
-        const response = await fetch(`${ANIMEKAI_URL}/watch/${slug}`, { headers: ANIMEKAI_HEADERS });
-        const html = await response.text();
-        const syncMatch = html.match(/<script id="syncData"[^>]*>([^<]+)<\/script>/);
-        let aniId = '';
-        if (syncMatch) {
-          try {
-            const syncData = JSON.parse(syncMatch[1]);
-            aniId = syncData.anime_id || '';
-          } catch {}
-        }
-        const titleMatch = html.match(/<h1[^>]*class="title"[^>]*data-jp="([^"]*)"[^>]*>([^<]+)<\/h1>/);
-        const title = titleMatch ? titleMatch[2].trim() : '';
-        const jname = titleMatch ? titleMatch[1] : '';
-        const descMatch = html.match(/<div class="desc[^"]*"[^>]*>([\s\S]*?)<\/div>/);
-        const description = descMatch ? descMatch[1].replace(/<[^>]+>/g, '').trim() : '';
-        const posterMatch = html.match(/<img[^>]*itemprop="image"[^>]*src="([^"]+)"/);
-        const poster = posterMatch ? posterMatch[1] : '';
-        const infoMatch = html.match(/<div class="info">([\s\S]*?)<\/div>/);
-        const info = parseAnimeKaiInfoSpans(infoMatch ? infoMatch[1] : '');
-        const genres = [];
-        const genreSection = html.match(/Genres?:\s*<span[^>]*>([\s\S]*?)<\/span>/i);
-        if (genreSection) {
-          const genreLinks = genreSection[1].match(/<a[^>]*>([^<]+)<\/a>/g) || [];
-          genreLinks.forEach(link => {
-            const name = link.match(/>([^<]+)</);
-            if (name) genres.push(name[1].trim());
-          });
-        }
-        const statusMatch = html.match(/Status:\s*<span[^>]*>[\s\S]*?<a[^>]*>([^<]+)<\/a>/i);
-        const status = statusMatch ? statusMatch[1].trim() : 'Unknown';
-        return {
-          aniId,
-          title,
-          jname,
-          description,
-          poster,
-          sub: info.sub ? parseInt(info.sub) : 0,
-          dub: info.dub ? parseInt(info.dub) : 0,
-          type: info.type,
-          status,
-          genres,
-        };
-      } catch (err) {
-        console.error('[AnimeKAI info error]:', err.message);
-        return { aniId: '', title: '', jname: '', description: '', poster: '', sub: 0, dub: 0, type: 'TV', status: 'Unknown', genres: [] };
-      }
-
-    }
-
-    // AnimeKAI get episodes list - uses backend API if available
-    // AnimeKAI get episodes list - uses backend API if available
-    async function animeKaiEpisodes(aniId, slug = '') {
-      // Try backend API first
-      if (ANIMEKAI_API_URL) {
-        try {
-          const apiResult = await callAnimeKaiApi('/aniwatch/episodes', { id: `${ANIMEKAI_PROVIDER}${ID_SEPARATOR}${slug || aniId}` });
-          if (apiResult?.episodes) {
-            return apiResult.episodes.map(ep => ({
-              number: ep.number,
-              token: ep.episodeId?.split(ID_SEPARATOR)[2] || '',
-              hasSub: true,
-              hasDub: ep.episodeId?.includes('dub') || false,
-            }));
-          }
-        } catch (err) {
-          console.error('[AnimeKAI episodes API error]:', err.message);
-        }
-      }
-      
-      // Fallback to direct scraping
-      try {
-        const encoded = await encodeAnimeKaiToken(aniId);
-        if (!encoded) return [];
-
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 15000);
-        
-        const response = await fetch(`${ANIMEKAI_EPISODES_URL}?ani_id=${aniId}&_=${encoded}`, {
-          headers: ANIMEKAI_AJAX_HEADERS,
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-        
-        const data = await response.json();
-        if (!data.result) return [];
-
-        const html = data.result;
-        const episodes = [];
-      
-        const aTagRegex = /<a\s+[^>]*num="[^"]*"[^>]*>/g;
-        let tagMatch;
-        while ((tagMatch = aTagRegex.exec(html)) !== null) {
-          const tag = tagMatch[0];
-          const numMatch = tag.match(/num="(\d+)"/);
-          const slugMatch = tag.match(/slug="([^"]*)"/);
-          const langsMatch = tag.match(/langs="(\d+)"/);
-          const tokenMatch = tag.match(/token="([^"]*)"/);
-          
-          if (numMatch && tokenMatch) {
-            const langsNum = langsMatch ? parseInt(langsMatch[1]) : 3;
-            episodes.push({
-              number: parseInt(numMatch[1]),
-              slug: slugMatch ? slugMatch[1] : '',
-              token: tokenMatch[1],
-              hasSub: Boolean(langsNum & 1),
-              hasDub: Boolean(langsNum & 2),
-            });
-          }
-        }
-        return episodes;
-      } catch (err) {
-        console.error('[AnimeKAI episodes scraping error]', err.message);
-        return [];
-      }
-    }
-
-    // AnimeKAI get servers for an episode - uses backend API if available
-    async function animeKaiServers(epToken, slug = '') {
-      // Try backend API first
-      if (ANIMEKAI_API_URL) {
-        try {
-          // Build proper episodeId from slug and token
-          const episodeId = slug 
-            ? `${ANIMEKAI_PROVIDER}${ID_SEPARATOR}${slug}${ID_SEPARATOR}${epToken}`
-            : `${ANIMEKAI_PROVIDER}${ID_SEPARATOR}${epToken}`;
-          
-          const apiResult = await callAnimeKaiApi('/aniwatch/servers', { episodeId });
-          if (apiResult) {
-            return {
-              sub: apiResult.sub || [],
-              dub: apiResult.dub || [],
-              softsub: apiResult.raw || [],
-            };
-          }
-        } catch (err) {
-          console.error('[AnimeKAI servers API error]:', err.message);
-        }
-      }
-      
-      // Fallback to direct scraping
-      try {
-        const encoded = await encodeAnimeKaiToken(epToken);
-        if (!encoded) return { sub: [], dub: [], softsub: [] };
-
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 15000);
-        
-        const response = await fetch(`${ANIMEKAI_SERVERS_URL}?token=${epToken}&_=${encoded}`, {
-          headers: ANIMEKAI_AJAX_HEADERS,
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-        
-        const data = await response.json();
-        if (!data.result) return { sub: [], dub: [], softsub: [] };
-
-        const html = data.result;
-        const servers = { sub: [], dub: [], softsub: [] };
-
-        const parseServers = (dataId) => {
-          const list = [];
-          const sectionRegex = new RegExp(
-            'class="server-items[^"]*"[^>]*data-id="' + dataId + '"[^>]*>([\\s\\S]*?)(?=<div[^>]*class="server-items|$)'
-          );
-          const match = html.match(sectionRegex);
-          if (match) {
-            const serverRegex = /data-lid="([^"]*)"[^>]*>([^<]+)/g;
-            let m;
-            while ((m = serverRegex.exec(match[1])) !== null) {
-              list.push({ linkId: m[1], name: m[2].trim() });
-            }
-          }
-          return list;
-        };
-
-        servers.sub = parseServers('sub');
-        servers.softsub = parseServers('softsub');
-        servers.dub = parseServers('dub');
-
-        return servers;
-      } catch (err) {
-        console.error('[AnimeKAI servers scraping error]', err.message);
-        return { sub: [], dub: [], softsub: [] };
-      }
-    }
-
-    // AnimeKAI resolve streaming source - uses backend API if available
-    async function animeKaiSource(linkId, episodeId = '') {
-      // Try backend API first
-      if (ANIMEKAI_API_URL && episodeId) {
-        try {
-          // Keep the full episodeId — backend API expects it to start with "animekai::"
-          const apiEpisodeId = episodeId;
-
-          // Extract category from episodeId if present
-          const isDub = apiEpisodeId.includes(`${ID_SEPARATOR}dub`);
-          const category = isDub ? 'dub' : 'sub';
-          
-          const apiResult = await callAnimeKaiApi('/aniwatch/sources', { 
-            episodeId: apiEpisodeId,
-            category,
-            server: linkId 
-          });
-          if (apiResult?.sources && apiResult.sources.length > 0) {
-            // embedUrl: prefer the full embed URL from the API response (e.g., https://megaup.nl/e/VIDEO_ID)
-            // Fall back to headers.Referer only if it looks like an actual embed URL
-            const rawEmbed = apiResult.embedURL || apiResult.headers?.Referer || '';
-            const isActualEmbed = rawEmbed.includes('/e/') || rawEmbed.includes('/embed/');
-            return {
-              embedUrl: isActualEmbed ? rawEmbed : '',
-              skip: apiResult.intro || apiResult.outro ? { 
-                intro: [apiResult.intro?.start || 0, apiResult.intro?.end || 0], 
-                outro: [apiResult.outro?.start || 0, apiResult.outro?.end || 0] 
-              } : {},
-              sources: apiResult.sources,
-              tracks: apiResult.tracks || [],
-              download: '',
-            };
-          }
-        } catch (err) {
-          console.error('[AnimeKAI sources API error]:', err.message);
-        }
-      }
-      
-      // Fallback to direct scraping
-      try {
-        const encoded = await encodeAnimeKaiToken(linkId);
-        if (!encoded) return null;
-
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 15000);
-        
-        const response = await fetch(`${ANIMEKAI_LINKS_VIEW_URL}?id=${linkId}&_=${encoded}`, {
-          headers: ANIMEKAI_AJAX_HEADERS,
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-        
-        const data = await response.json();
-        if (!data.result) return null;
-
-        // Decrypt the embed URL
-        const embedData = await decodeAnimeKaiResponse(data.result);
-        if (!embedData?.url) return null;
-
-        const embedUrl = embedData.url;
-        const videoId = embedUrl.split('/').filter(Boolean).pop()?.split('?')[0];
-        const embedBase = embedUrl.includes('/e/') 
-          ? embedUrl.split('/e/')[0] 
-          : embedUrl.substring(0, embedUrl.lastIndexOf('/'));
-
-        // Use /media/ endpoint directly
-        let mediaData;
-        try {
-          const mediaResponse = await fetch(`${embedBase}/media/${videoId}`, { 
-            headers: {
-              ...ANIMEKAI_HEADERS,
-              'Referer': embedUrl,
-            }
-          });
-          if (mediaResponse.ok) {
-            mediaData = await mediaResponse.json();
-          }
-        } catch {}
-        
-        if (!mediaData) return null;
-
-        // Decrypt the encrypted result
-        let finalData;
-        if (mediaData.result) {
-          finalData = await decodeMegaResponse(mediaData.result);
-        } else if (mediaData.sources) {
-          if (typeof mediaData.sources === 'string') {
-            finalData = await decodeMegaResponse(mediaData.sources);
-          } else {
-            finalData = mediaData;
-          }
-        }
-        
-        if (!finalData) return null;
-
-        return {
-          embedUrl,
-          skip: embedData.skip || {},
-          sources: finalData.sources || mediaData.sources || [],
-          tracks: finalData.tracks || mediaData.tracks || mediaData.subtitles || [],
-          download: finalData.download || mediaData.download || '',
-        };
-      } catch (err) {
-        console.error('[AnimeKAI source scraping error]', err.message);
-        return null;
-      }
-    }
-
-    // AnimeKAI get servers for an episode - uses backend API if available
-
-    const allanimeSearchQuery = 'query ($search: SearchInput, $limit: Int, $page: Int, $translationType: VaildTranslationTypeEnumType, $countryOrigin: VaildCountryOriginEnumType) { shows(search: $search, limit: $limit, page: $page, translationType: $translationType, countryOrigin: $countryOrigin) { edges { _id name englishName thumbnail availableEpisodesDetail } } }';
-    const allanimeShowQuery = 'query ($showId: String!) { show(_id: $showId) { _id name englishName description thumbnail availableEpisodesDetail genres status type } }';
-    const allanimeEpisodeQuery = 'query ($showId: String!, $translationType: VaildTranslationTypeEnumType!, $episodeString: String!) { episode(showId: $showId, translationType: $translationType, episodeString: $episodeString) { sourceUrls } }';
-
-    const allAnimeGraphQL = async (query, variables) => {
-      const url = `${allanimeApi}?variables=${encodeURIComponent(JSON.stringify(variables))}&query=${encodeURIComponent(query)}`;
-      const response = await fetch(url, {
-        headers: {
-          Accept: 'application/json',
-          Referer: allanimeReferer,
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', Origin: allanimeReferer,
-        },
-      });
-      const text = await response.text();
-      if (!response.ok) {
-        throw new Error(`AllAnime ${response.status}: ${text.slice(0, 200)}`);
-      }
-      const parsed = JSON.parse(text);
-      if (Array.isArray(parsed?.errors) && parsed.errors.length > 0) {
-        throw new Error(parsed.errors[0]?.message || 'AllAnime GraphQL error');
-      }
-      if (!parsed?.data) {
-        throw new Error('AllAnime empty data payload');
-      }
-      return parsed.data;
-    };
-
-    // Jikan API helper — reliable metadata (no scraping)
-    const jikanGet = async (path) => {
-      return withRetry(async () => {
-        try {
-          const response = await fetch(`https://api.jikan.moe/v4${path}`, {
-            headers: {
-              Accept: 'application/json',
-              'User-Agent': 'nyanime/jikan-adapter',
-            },
-          });
-          const text = await response.text();
-          if (!response.ok) {
-            throw new Error(`Jikan ${response.status}: ${text.slice(0, 200)}`);
-          }
-          return JSON.parse(text);
-        } catch (err) {
-          throw new Error(`Jikan fetch failed: ${err.message}`);
-        }
-      }, { label: `Jikan ${path}` });
-    };
-
-    // Resolve MAL ID → AniList ID via AniList GraphQL API
-    // Jikan does NOT provide AniList IDs, so we must query AniList directly.
-    const resolveAniListId = async (malId) => {
-      try {
-        const query = `query ($malId: Int) { Media(idMal: $malId, type: ANIME) { id } }`;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 10000);
-        const resp = await fetch('https://graphql.anilist.co', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-          body: JSON.stringify({ query, variables: { malId: parseInt(malId) } }),
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-        const data = await resp.json();
-        const anilistId = data?.data?.Media?.id || null;
-        if (anilistId) console.log(`[AniList] Resolved MAL ${malId} → AniList ${anilistId}`);
-        return anilistId;
-      } catch (err) {
-        console.error(`[AniList] Failed to resolve MAL ID ${malId}:`, err.message);
-        return null;
-      }
-    };
-
-    const consumetGet = async (path) => {
-      const response = await fetch(`${CONSUMET_API_URL}${path}`, {
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': 'nyanime/consumet-adapter',
-        },
-      });
-      const text = await response.text();
-      if (!response.ok) {
-        throw new Error(`Consumet ${response.status}: ${text.slice(0, 200)}`);
-      }
-      return JSON.parse(text);
-    };
-
-    const allanimeSearch = async (query) => {
-      try {
-        const vars = {
-          search: { allowAdult: false, allowUnknown: false, query },
-          limit: 20,
-          page: 1,
-          translationType: 'sub',
-          countryOrigin: 'ALL'
-        };
-        const data = await allAnimeGraphQL(allanimeSearchQuery, vars);
-        return (data?.shows?.edges || []).map(edge => ({
-          id: `${allanimeProvider}${ID_SEPARATOR}${edge._id}`,
-          name: edge.englishName || edge.name,
-          poster: edge.thumbnail,
-          type: 'TV',
-          episodes: { sub: edge.availableEpisodesDetail?.sub || 0, dub: edge.availableEpisodesDetail?.dub || 0 }
-        }));
-      } catch (err) {
-        console.error('[AllAnime search error]', err.message);
-        return [];
-      }
-    };
-
-    const allanimeInfo = async (showId) => {
-      try {
-        const vars = { showId };
-        const data = await allAnimeGraphQL(allanimeShowQuery, vars);
-        const show = data?.show;
-        if (!show) return null;
-        
-        const subCount = show.availableEpisodesDetail?.sub || 0;
-        const dubCount = show.availableEpisodesDetail?.dub || 0;
-        
-        const mappedSub = [];
-        for (let i = 1; i <= subCount; i++) {
-          mappedSub.push({
-            number: i,
-            title: `Episode ${i}`,
-            episodeId: `${allanimeProvider}${ID_SEPARATOR}${showId}${ID_SEPARATOR}${i}`,
-            isFiller: false,
-          });
-        }
-        const mappedDub = [];
-        for (let i = 1; i <= dubCount; i++) {
-          mappedDub.push({
-            number: i,
-            title: `Episode ${i}`,
-            episodeId: `${allanimeProvider}${ID_SEPARATOR}${showId}${ID_SEPARATOR}${i}${ID_SEPARATOR}dub`,
-            isFiller: false,
-          });
-        }
-
-        return {
-          id: `${allanimeProvider}${ID_SEPARATOR}${showId}`,
-          name: show.englishName || show.name,
-          jname: show.name,
-          description: show.description || '',
-          poster: show.thumbnail,
-          stats: {
-            type: show.type || 'TV',
-            status: show.status || 'Unknown',
-            episodes: { sub: subCount, dub: dubCount },
-          },
-          genres: show.genres || [],
-          episodes: { sub: mappedSub, dub: mappedDub },
-          provider: allanimeProvider,
-        };
-      } catch (err) {
-        console.error('[AllAnime info error]', err.message);
-        return null;
-      }
-    };
-
-    const allanimeSources = async (showId, episodeNum, translationType = 'sub') => {
-      try {
-        const vars = { showId, translationType, episodeString: String(episodeNum) };
-        const data = await allAnimeGraphQL(allanimeEpisodeQuery, vars);
-        const rawSources = data?.episode?.sourceUrls || [];
-        
-        const sources = rawSources.map(s => {
-          let url = s.sourceUrl;
-          if (url.startsWith('--')) {
-            const hex = url.slice(2);
-            // Try legacy decode first, if it fails or looks too long for legacy, try AES
-            if (hex.length < 100) {
-              url = decodeAllAnimeSourceUrl(url);
-            } else {
-              url = decryptAllAnimeSource(hex);
-            }
-          }
-          return {
-            url: sanitizeMediaUrl(url),
-            name: s.sourceName,
-            isM3U8: url.includes('.m3u8')
-          };
-        }).filter(s => s.url && (s.url.startsWith('http') || s.url.startsWith('//')));
-        
-        return {
-          sources: sources.map(s => ({ url: s.url, quality: s.name, isM3U8: s.isM3U8 })),
-          tracks: []
-        };
-      } catch (err) {
-        console.error('[AllAnime sources error]', err.message);
-        return null;
-      }
-    };
-
-
-    const anipyGet = async (path) => {
-      if (!anipyApiUrl) throw new Error('ANIPY_API_URL not configured');
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => { controller.abort(); }, anipyTimeoutMs);
-      const response = await fetch(`${anipyApiUrl}${path}`, {
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': 'nyanime/anipy-bridge-client',
-        },
-        signal: controller.signal,
-      }).finally(() => {
-        clearTimeout(timeoutId);
-      });
-      const text = await response.text();
-      if (!response.ok) {
-        throw new Error(`ANIPY ${response.status}: ${text.slice(0, 240)}`);
-      }
-      return JSON.parse(text);
-    };
-
-    const decodeAnipyAnimeId = (value) => {
-      if (!value || typeof value !== 'string') return null;
-      const parts = value.split(ID_SEPARATOR);
-      if (parts.length !== 3 || parts[0] !== anipyPrefix) return null;
-      return { provider: parts[1], rawId: parts[2] };
-    };
-
-    const decodeAnipyEpisodeId = (value) => {
-      if (!value || typeof value !== 'string') return null;
-      const parts = value.split(ID_SEPARATOR);
-      if (parts.length !== 4 || parts[0] !== anipyPrefix) return null;
-      return { provider: parts[1], rawId: parts[2], episode: parts[3] };
-    };
-
-    const toInternalAnimeId = (value) => {
-      const decoded = decodeAnipyAnimeId(value);
-      if (!decoded) return value;
-      if (decoded.provider === allanimeProvider) {
-        return `${allanimeProvider}${ID_SEPARATOR}${decoded.rawId}`;
-      }
-      return value;
-    };
-
-    const toInternalEpisodeId = (value) => {
-      const decoded = decodeAnipyEpisodeId(value);
-      if (!decoded) return value;
-      if (decoded.provider === allanimeProvider) {
-        return `${allanimeProvider}${ID_SEPARATOR}${decoded.rawId}${ID_SEPARATOR}${decoded.episode}`;
-      }
-      return value;
-    };
-
-    const fetchProviderInfo = async (providerName, id) => {
-      try {
-        return await consumetGet(`/anime/${providerName}/info?id=${encodeURIComponent(id)}`);
-      } catch {
-        return consumetGet(`/anime/${providerName}/info/${encodeURIComponent(id)}`);
-      }
-    };
-
-    const sanitizeMediaUrl = (value) => {
-      if (!value || typeof value !== 'string') return '';
-      let url = value.trim().replace(/^['"]|['"]$/g, '');
-      if (!url) return '';
-      const replaceIdx = url.indexOf('.replace(');
-      if (replaceIdx > 0) {
-        url = url.slice(0, replaceIdx);
-      }
-      try {
-        return new URL(url).toString();
-      } catch {
-        return '';
-      }
-    };
-
-    const decodeAllAnimeSourceUrl = (value) => {
-      if (!value || typeof value !== 'string') return '';
-      const trimmed = value.trim();
-      if (!trimmed) return '';
-      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return sanitizeMediaUrl(trimmed);
-      
-      // Modern AllAnime links often use hex-encoded AES payloads
-      // Example: "--[HEX_PAYLOAD]"
-      if (trimmed.startsWith('--')) {
-        const encoded = trimmed.slice(2).replace(/\s+/g, '');
-        // Check if it's the legacy mapping (pairs of 2 chars)
-        if (/^[0-9a-f]+$/.test(encoded) && encoded.length % 2 === 0) {
-          let decoded = '';
-          for (let i = 0; i < encoded.length; i += 2) {
-            decoded += allanimeDecodeMap[encoded.slice(i, i + 2).toLowerCase()] || '';
-          }
-          if (decoded.includes('/clock')) decoded = decoded.replace('/clock', '/clock.json');
-          if (decoded.startsWith('//')) decoded = `https:${decoded}`;
-          if (decoded.startsWith('/')) decoded = `https://allanime.day${decoded}`;
-          return sanitizeMediaUrl(decoded);
-        }
-        return '';
-      }
-
-      if (trimmed.startsWith('//')) return sanitizeMediaUrl(`https:${trimmed}`);
-      if (trimmed.startsWith('/')) return sanitizeMediaUrl(`https://allanime.day${trimmed}`);
-      return sanitizeMediaUrl(trimmed);
-    };
-
-    const decryptAllAnimeSource = (encryptedHex) => {
-      try {
-        // Key derived from 'Xot36i3lK3:v1' as seen in ani-cli/allanime logic
-        const key = crypto.createHash('sha256').update('Xot36i3lK3:v1').digest();
-        const encryptedBuffer = Buffer.from(encryptedHex, 'hex');
-        
-        // AllAnime AES-256-CTR logic:
-        // Offset 1 to 12 is the 12-byte IV.
-        // We append '00000002' (4 bytes) to make a 16-byte counter block.
-        const iv = encryptedBuffer.slice(1, 13);
-        const counterSuffix = Buffer.from([0, 0, 0, 2]);
-        const counter = Buffer.concat([iv, counterSuffix]);
-        
-        // Ciphertext starts at offset 13.
-        // We also trim the last 16 bytes (often used for verification or padding in some variants,
-        // though CTR doesn't need it, AllAnime's buffer structure includes it).
-        const data = encryptedBuffer.slice(13, encryptedBuffer.length - 16);
-        
-        const decipher = crypto.createDecipheriv('aes-256-ctr', key, counter);
-        const decrypted = Buffer.concat([decipher.update(data), decipher.final()]);
-        return decrypted.toString('utf8');
-      } catch (err) {
-        console.error('[AllAnime] Decryption failed:', err.message);
-        return '';
-      }
-    };
-
-
-
-    const looksPlayableMediaUrl = (value) => {
-      const lower = String(value || '').toLowerCase();
-      return (
-        lower.includes('.m3u8') ||
-        lower.includes('.mp4') ||
-        lower.includes('.webm') ||
-        lower.includes('/media') ||
-        lower.includes('tools.fast4speed')
-      );
-    };
-
-    const normalizeTracks = (payload) => {
-      const trackRaw = Array.isArray(payload?.tracks)
-        ? payload.tracks
-        : Array.isArray(payload?.subtitles)
-          ? payload.subtitles
-          : [];
-
-      const seen = new Set();
-      const tracks = [];
-      for (const t of trackRaw) {
-        const url = sanitizeMediaUrl(t?.url);
-        if (!url || seen.has(url)) continue;
-        seen.add(url);
-        tracks.push({ lang: t?.lang || t?.language || 'Unknown', url });
-      }
-      return tracks;
-    };
-
-    const hasEnglishTrack = (tracks) => {
-      return tracks.some((track) => {
-        const lang = String(track?.lang || '').toLowerCase();
-        return lang === 'en' || lang === 'eng' || lang.includes('english');
-      });
-    };
-
-    const enrichTracksFromServers = async (providerName, episodeId, category, initialTracks) => {
-      // Keep the first watch response for video sources, but probe server variants for richer subtitles.
-      let bestTracks = initialTracks;
-      if (category !== 'sub' || hasEnglishTrack(bestTracks) || bestTracks.length > 1) {
-        return bestTracks;
-      }
-
-      try {
-        const servers = await consumetGet(`/anime/${providerName}/servers/${encodeURIComponent(episodeId)}`);
-        if (!Array.isArray(servers) || servers.length === 0) {
-          return bestTracks;
-        }
-
-        for (const srv of servers) {
-          const name = srv?.name;
-          if (!name || typeof name !== 'string') continue;
-          try {
-            const serverPayload = await consumetGet(
-              `/anime/${providerName}/watch/${encodeURIComponent(episodeId)}?category=${category}&server=${encodeURIComponent(name)}`,
-            );
-            const serverTracks = normalizeTracks(serverPayload);
-            if (serverTracks.length === 0) continue;
-
-            const bestHasEnglish = hasEnglishTrack(bestTracks);
-            const serverHasEnglish = hasEnglishTrack(serverTracks);
-            const shouldReplace =
-              (!bestHasEnglish && serverHasEnglish) ||
-              (bestHasEnglish === serverHasEnglish && serverTracks.length > bestTracks.length);
-
-            if (shouldReplace) {
-              bestTracks = serverTracks;
-            }
-
-            if (hasEnglishTrack(bestTracks) && bestTracks.length > 1) {
-              break;
-            }
-          } catch {
-            // Ignore per-server failures and keep probing.
-          }
-        }
-      } catch {
-        // Server listing endpoint is provider-dependent; ignore if unavailable.
-      }
-
-      return bestTracks;
-    };
-
     if (action === 'home') {
-        // Get random anime for home page using AnimeKAI
-        const popularTerms = ['demon slayer', 'attack on titan', 'naruto', 'one piece', 'jujutsu kaisen', 'bleach', 'dragon ball', 'my hero academia', 'death note', 'fullmetal alchemist', 'chainsaw man', 'spy x family', 'one punch man', 'mob psycho', 'sword art online', 'tokyo ghoul', 'hunter x hunter', 'black clover', 'fairy tail', 'blue lock'];
-        const randomTerm = popularTerms[Math.floor(Math.random() * popularTerms.length)];
-        
-        try {
-          const results = await animeKaiSearch(randomTerm);
-          if (results.length > 0) {
-            const randomAnime = results[Math.floor(Math.random() * results.length)];
-            return res.json({
-              success: true,
-              data: {
-                spotlightAnimes: results.slice(0, 5),
-                trendingAnimes: results.slice(0, 10),
-                latestEpisodeAnimes: [],
-                top10Animes: { today: results.slice(0, 10), week: [], month: [] },
-                randomAnime,
-                suggestedAnimes: results.slice(0, 10),
-                provider: ANIMEKAI_PROVIDER,
-              },
-            });
-          }
-        } catch (err) {
-          console.error('[AnimeKAI home error]', err.message);
-        }
-
-        return res.json({
-          success: true,
-          data: {
-            spotlightAnimes: [],
-            trendingAnimes: [],
-            latestEpisodeAnimes: [],
-            top10Animes: { today: [], week: [], month: [] },
-            provider: ANIMEKAI_PROVIDER,
-          },
-        });
-      }
+      return res.json({
+        success: true,
+        data: {
+          spotlightAnimes: [],
+          trendingAnimes: [],
+          latestEpisodeAnimes: [],
+          top10Animes: { today: [], week: [], month: [] },
+          provider: 'nyanime-orchestrator',
+          providers: ['zokoanime', 'shiro', 'hianime', 'shonen', 'animetvplus', 'animeheaven', 'vidsrc'],
+        },
+      });
+    }
 
     if (action === 'search' || action === 'suggestions') {
-      const q = String(req.query.q || '');
+      const q = String(req.query.q || '').trim();
       if (!q) return res.status(400).json({ error: 'Missing q' });
-      const page = parseInt(req.query.page) || 1;
-
-      console.log(`[AggregatedSearch] Searching for "${q}" (page ${page})...`);
-
-      // 1. Fetch from all sources in parallel
-      const results = await Promise.allSettled([
-        (async () => {
-          try {
-            const jikanData = await jikanGet(`/anime?q=${encodeURIComponent(q)}&page=${page}&limit=${action === 'suggestions' ? 10 : 25}`);
-            return (jikanData?.data || []).map((item) => ({
-              id: `jikan${ID_SEPARATOR}${item?.mal_id}`,
-              name: item?.title || item?.title_english || '',
-              poster: item?.images?.jpg?.image_url || '',
-              type: item?.type || 'TV',
-              episodes: { sub: item?.episodes || 0, dub: 0 },
-              provider: 'jikan'
-            }));
-          } catch { return []; }
-        })(),
-        (async () => {
-          try {
-            const kaiResults = await animeKaiSearch(q);
-            return (kaiResults || []).map(item => ({ ...item, provider: ANIMEKAI_PROVIDER }));
-          } catch { return []; }
-        })(),
-        (async () => {
-          try {
-            const allResults = await allanimeSearch(q);
-            return (allResults || []).map(item => ({ ...item, provider: allanimeProvider }));
-          } catch { return []; }
-        })()
-      ]);
-
-      // 2. Merge and deduplicate
-      let combined = [];
-      const seenNames = new Set();
-
-      results.forEach(res => {
-        if (res.status === 'fulfilled' && Array.isArray(res.value)) {
-          res.value.forEach(anime => {
-            const normalizedName = anime.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-            if (!seenNames.has(normalizedName)) {
-              seenNames.add(normalizedName);
-              combined.push(anime);
-            }
-          });
-        }
-      });
-
-      if (combined.length === 0) {
-        return res.status(404).json({ success: false, error: 'No results found' });
-      }
-
+      const page = parseInt(req.query.page, 10) || 1;
+      const limit = action === 'suggestions' ? 10 : 25;
+      const jikanData = await jikanFetch(`/anime?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`);
+      const animes = (jikanData?.data || []).map((item) => ({
+        id: `jikan::${item?.mal_id}`,
+        name: item?.title_english || item?.title || '',
+        poster: item?.images?.jpg?.image_url || '',
+        type: item?.type || 'TV',
+        episodes: { sub: item?.episodes || 0, dub: 0 },
+        provider: 'jikan',
+      }));
+      if (!animes.length) return res.status(404).json({ success: false, error: 'No results found' });
       if (action === 'suggestions') {
-        return res.json({
-          success: true,
-          data: combined.slice(0, 10).map((item) => ({ id: item.id, name: item.name, poster: item.poster }))
-        });
+        return res.json({ success: true, data: animes.map(({ id, name, poster }) => ({ id, name, poster })) });
       }
+      return res.json({
+        success: true,
+        data: { currentPage: page, totalPages: 1, hasNextPage: false, provider: 'jikan', animes },
+      });
+    }
+
+    if (action === 'info' || action === 'episodes') {
+      const rawId = String(idParam).replace(/^jikan::/, '');
+      if (!isPositiveIntString(rawId)) return res.status(400).json({ success: false, error: 'Invalid anime ID' });
+      const meta = await resolveAnimeMetadata(rawId);
+      const count = Math.max(1, meta.episodeCount || 1);
+      const episodes = Array.from({ length: count }, (_, idx) => ({
+        number: idx + 1,
+        title: `Episode ${idx + 1}`,
+        episodeId: `${rawId}::ep-${idx + 1}`,
+        isFiller: false,
+      }));
+      if (action === 'episodes') {
+        return res.json({ success: true, data: { totalEpisodes: episodes.length, episodes } });
+      }
+      return res.json({
+        success: true,
+        data: {
+          id: String(idParam),
+          name: meta.titles?.english || meta.titles?.romaji || '',
+          poster: '',
+          description: '',
+          stats: { type: meta.format || 'TV', status: 'Unknown', episodes: { sub: episodes.length, dub: 0 } },
+          genres: [],
+          episodes: { sub: episodes, dub: [] },
+        },
+      });
+    }
+
+    if (action === 'servers') {
+      const episodeId = String(req.query.episodeId || '');
+      if (!episodeId) return res.status(400).json({ success: false, error: 'Missing episodeId' });
+      return res.json({
+        success: true,
+        data: {
+          episodeId,
+          episodeNo: 0,
+          sub: [{ serverId: 1, serverName: 'nyanime-orchestrator' }],
+          dub: [{ serverId: 1, serverName: 'nyanime-orchestrator' }],
+          raw: [],
+        },
+      });
+    }
+
+    if (action === 'sources') {
+      const episodeId = String(req.query.episodeId || '');
+      if (!episodeId) return res.status(400).json({ success: false, error: 'Missing episodeId' });
+      const category = req.query.category === 'dub' ? 'dub' : 'sub';
+      const [rawId, epPart] = episodeId.split('::');
+      const epNum = parseInt(String(epPart || '1').replace(/^ep-/, ''), 10) || 1;
+      if (!isPositiveIntString(rawId)) return res.status(400).json({ success: false, error: 'Invalid episodeId' });
+
+      const meta = await resolveAnimeMetadata(rawId);
+      const sources = await resolveAllProviders({ ...meta, episodeNumber: epNum, audioKind: category });
+      if (!sources.length) return res.status(404).json({ success: false, error: 'No streaming sources found' });
 
       return res.json({
         success: true,
         data: {
-          currentPage: page,
-          totalPages: 1, // Aggregated results don't easily support totalPages
-          hasNextPage: false,
-          provider: 'aggregated',
-          animes: combined
-        }
+          headers: {},
+          sources: sources.map((s) => ({ url: s.url, quality: s.quality, isM3U8: Boolean(s.isM3U8) })),
+          tracks: sources[0]?.tracks || [],
+          subtitles: sources[0]?.tracks || [],
+        },
       });
     }
 
-
-    
-
-    
-      if (action === 'info' || action === 'episodes') {
-        console.log(`[UnifiedResolver] Action: ${action}, ID: ${idParam}`);
-
-        // 1. Try Miruro first (Fastest & most reliable)
-        // Uses direct pipe fallback when MIRURO_API_URL is not configured.
-        try {
-          // We need an AniList ID for Miruro. If we have a MAL ID (jikan::), resolve via AniList GraphQL.
-          let anilistId = null;
-          if (idParam.startsWith(`jikan${ID_SEPARATOR}`)) {
-            const malId = idParam.slice(`jikan${ID_SEPARATOR}`.length);
-            anilistId = await resolveAniListId(malId);
-          } else if (idParam.startsWith(`miruro${ID_SEPARATOR}`)) {
-            anilistId = idParam.slice(`miruro${ID_SEPARATOR}`.length);
-          }
-
-          if (anilistId) {
-            console.log(`[UnifiedResolver] Attempting Miruro for AniList ID: ${anilistId}`);
-            if (action === 'info') {
-              const cacheKey = `miruro_info:${anilistId}`;
-              let miruroInfo = getCached(cacheKey);
-              if (!miruroInfo) {
-                miruroInfo = await callMiruroApi(`/info/${anilistId}`);
-                if (miruroInfo) setCached(cacheKey, miruroInfo);
-              }
-              if (miruroInfo) {
-                console.log(`[UnifiedResolver] Miruro Info Success`);
-                return res.json({
-                  success: true,
-                  data: {
-                    id: `miruro${ID_SEPARATOR}${anilistId}`,
-                    name: miruroInfo.title.romaji || miruroInfo.title.english,
-                    jname: miruroInfo.title.native,
-                    poster: miruroInfo.coverImage.large,
-                    description: miruroInfo.description,
-                    stats: {
-                      type: miruroInfo.format,
-                      status: miruroInfo.status,
-                      episodes: { sub: miruroInfo.episodes || 0, dub: 0 },
-                    },
-                    genres: miruroInfo.genres,
-                    episodes: { sub: [], dub: [] },
-                    provider: 'miruro',
-                    _anilistId: anilistId,
-                  },
-                });
-              }
-            } else if (action === 'episodes') {
-              const cacheKey = `miruro_eps:${anilistId}`;
-              let miruroEps = getCached(cacheKey);
-              if (!miruroEps) {
-                miruroEps = await callMiruroApi(`/episodes/${anilistId}`);
-                if (miruroEps) setCached(cacheKey, miruroEps);
-              }
-              if (miruroEps && miruroEps.providers) {
-                console.log(`[UnifiedResolver] Miruro Episodes Success`);
-                // Prefer 'arc' provider (AnimeKAI on Miruro — most reliable),
-                // then fall back to providers with the most episodes
-                const providerNames = Object.keys(miruroEps.providers);
-                const PREFERRED_PROVIDERS = ['arc', 'dune', 'hop', 'kiwi', 'bee'];
-                let bestProv = null;
-                for (const pref of PREFERRED_PROVIDERS) {
-                  if (providerNames.includes(pref)) {
-                    const provEps = miruroEps.providers[pref]?.episodes?.sub || [];
-                    if (provEps.length > 0) { bestProv = pref; break; }
-                  }
-                }
-                // Fallback: pick provider with most sub episodes
-                if (!bestProv) {
-                  bestProv = providerNames.reduce((best, name) => {
-                    const count = (miruroEps.providers[name]?.episodes?.sub || []).length;
-                    const bestCount = (miruroEps.providers[best]?.episodes?.sub || []).length;
-                    return count > bestCount ? name : best;
-                  }, providerNames[0]);
-                }
-                console.log(`[UnifiedResolver] Using Miruro provider: ${bestProv}`);
-                const category = req.query.category === 'dub' ? 'dub' : 'sub';
-                const eps = miruroEps.providers[bestProv]?.episodes?.[category] || miruroEps.providers[bestProv]?.episodes?.sub || [];
-                // Construct episode IDs in miruro::anilistId::provider::category::slug format
-                // so the sources handler can parse them correctly
-                const mappedEps = eps.map(ep => {
-                  // ep.id from Miruro looks like "watch/arc/21/sub/animekai-1"
-                  // Extract the slug part (last segment)
-                  const idParts = (ep.id || '').split('/');
-                  const slug = idParts[idParts.length - 1] || `${bestProv}-${ep.number}`;
-                  const epCategory = idParts.length >= 4 ? idParts[idParts.length - 2] : category;
-                  const epProvider = idParts.length >= 4 ? idParts[1] : bestProv;
-                  return {
-                    number: ep.number,
-                    title: ep.title || `Episode ${ep.number}`,
-                    episodeId: `miruro${ID_SEPARATOR}${anilistId}${ID_SEPARATOR}${epProvider}${ID_SEPARATOR}${epCategory}${ID_SEPARATOR}${slug}`,
-                    isFiller: ep.filler || false,
-                  };
-                });
-                return res.json({
-                  success: true,
-                  data: {
-                    totalEpisodes: eps.length,
-                    provider: 'miruro',
-                    episodes: mappedEps,
-                  },
-                });
-              }
-            }
-          }
-        } catch (err) {
-          console.error(`[UnifiedResolver] Miruro error: ${err.message}`);
-        }
-
-
-
-        // 2. Fallback to AnimeKAI (The previous logic)
-        if (idParam.startsWith(`jikan${ID_SEPARATOR}`)) {
-          try {
-            const malId = idParam.slice(`jikan${ID_SEPARATOR}`.length);
-
-            console.log(`[Jikan->AnimeKAI] Processing malId: ${malId}`);
-            const animeData = await jikanGet(`/anime/${malId}`);
-            const anime = animeData?.data;
-            if (!anime) return res.status(404).json({ success: false, error: 'Anime not found on Jikan' });
-            
-            const animeTitle = anime?.title || anime?.title_english || '';
-            console.log(`[Jikan->AnimeKAI] Anime Title: "${animeTitle}"`);
-            
-            // Search for this title in AnimeKAI to get the slug
-            const searchCacheKey = `kai_search:${animeTitle}`;
-            let kaiResults = getCached(searchCacheKey);
-            if (!kaiResults) {
-              kaiResults = await animeKaiSearch(animeTitle);
-              if (kaiResults && kaiResults.length > 0) setCached(searchCacheKey, kaiResults);
-            }
-            const matchedAnime = findBestAnimeKaiMatch(animeTitle, kaiResults);
-            
-            if (matchedAnime) {
-              const slug = matchedAnime.id.split(ID_SEPARATOR)[1];
-              console.log(`[Jikan->AnimeKAI] Matched to AnimeKAI slug: ${slug} (${matchedAnime.name})`);
-              
-              const infoCacheKey = `kai_info:${slug}`;
-              let info = getCached(infoCacheKey);
-              if (!info) {
-                info = await animeKaiInfo(slug);
-                if (info && info.aniId) setCached(infoCacheKey, info);
-              }
-
-              if (info && info.aniId) {
-                const epsCacheKey = `kai_eps:${info.aniId}:${slug}`;
-                let episodes = getCached(epsCacheKey);
-                if (!episodes) {
-                  episodes = await animeKaiEpisodes(info.aniId, slug);
-                  if (episodes && episodes.length > 0) setCached(epsCacheKey, episodes);
-                }
-
-                const mappedSub = episodes.filter(ep => ep.hasSub).map(ep => ({
-                  number: ep.number,
-                  title: `Episode ${ep.number}`,
-                  episodeId: `${ANIMEKAI_PROVIDER}${ID_SEPARATOR}${slug}${ID_SEPARATOR}${ep.token}`,
-                  isFiller: false,
-                }));
-
-                const mappedDub = episodes.filter(ep => ep.hasDub).map(ep => ({
-                  number: ep.number,
-                  title: `Episode ${ep.number}`,
-                  episodeId: `${ANIMEKAI_PROVIDER}${ID_SEPARATOR}${slug}${ID_SEPARATOR}${ep.token}${ID_SEPARATOR}dub`,
-                  isFiller: false,
-                }));
-
-                if (action === 'episodes') {
-                  console.log(`[Jikan->AnimeKAI] Returning ${mappedSub.length} episodes for slug ${slug}`);
-                  return res.json({
-                    success: true,
-                    data: {
-                      totalEpisodes: episodes.length,
-                      provider: ANIMEKAI_PROVIDER,
-                      episodes: mappedSub,
-                    },
-                  });
-                }
-
-                console.log(`[Jikan->AnimeKAI] Returning info for slug ${slug}`);
-                return res.json({
-                  success: true,
-                  data: {
-                    id: `${ANIMEKAI_PROVIDER}${ID_SEPARATOR}${slug}`,
-                    name: info.title,
-                    jname: info.jname,
-                    poster: info.poster,
-                    description: info.description,
-                    stats: {
-                      type: info.type,
-                      status: info.status,
-                      episodes: { sub: info.sub, dub: info.dub },
-                    },
-                    genres: info.genres,
-                    episodes: { sub: mappedSub, dub: mappedDub },
-                    provider: ANIMEKAI_PROVIDER,
-                    _aniId: info.aniId,
-                  },
-                });
-              }
-            }
-
-            // FALLBACK: If AnimeKAI mapping fails, return Jikan metadata
-            console.warn(`[Jikan->AnimeKAI] Falling back to Jikan metadata for malId ${malId}`);
-            const episodesData = await jikanGet(`/anime/${malId}/episodes`);
-            const jikanEpisodes = Array.isArray(episodesData?.data) ? episodesData.data : [];
-            const mappedEpisodes = jikanEpisodes.map((ep, idx) => ({
-              number: ep?.mal_id || (idx + 1),
-              title: ep?.title || `Episode ${ep?.mal_id || (idx + 1)}`,
-              episodeId: `jikan${ID_SEPARATOR}${malId}${ID_SEPARATOR}${ep?.mal_id || (idx + 1)}`,
-              isFiller: ep?.filler || false,
-            }));
-
-            if (action === 'episodes') {
-              return res.json({
-                success: true,
-                data: {
-                  totalEpisodes: anime?.episodes || mappedEpisodes.length,
-                  provider: 'jikan',
-                  episodes: mappedEpisodes,
-                },
-              });
-            }
-
-            return res.json({
-              success: true,
-              data: {
-                id: idParam,
-                name: anime?.title || '',
-                jname: anime?.title_japanese || '',
-                poster: anime?.images?.jpg?.image_url || '',
-                description: anime?.synopsis || '',
-                stats: {
-                  type: anime?.type || 'TV',
-                  status: anime?.status || 'Unknown',
-                  episodes: { sub: anime?.episodes || 0, dub: 0 },
-                },
-                genres: (anime?.genres || []).map(g => g.name),
-                episodes: { sub: mappedEpisodes, dub: [] },
-                provider: 'jikan',
-              },
-            });
-          } catch (err) {
-            console.error('[Jikan->AnimeKAI error]', err.message);
-            
-            // 3. LAST RESORT: Try mapping to AllAnime by title
-            try {
-              const malId = idParam.slice(`jikan${ID_SEPARATOR}`.length);
-              const animeData = await jikanGet(`/anime/${malId}`);
-              const anime = animeData?.data;
-              if (anime) {
-                const title = anime.title || anime.title_english;
-                console.log(`[Jikan->AllAnime] Attempting fallback for "${title}"`);
-                const allResults = await allanimeSearch(title);
-                const bestMatch = allResults[0]; // Assuming first is best for fallback
-                
-                if (bestMatch) {
-                  const showId = bestMatch.id.split(ID_SEPARATOR)[1];
-                  console.log(`[Jikan->AllAnime] Fallback match found: ${showId}`);
-                  const allInfo = await allanimeInfo(showId);
-                  
-                  if (allInfo) {
-                    if (action === 'episodes') {
-                      return res.json({
-                        success: true,
-                        data: {
-                          totalEpisodes: allInfo.episodes.sub.length,
-                          provider: allanimeProvider,
-                          episodes: allInfo.episodes.sub
-                        }
-                      });
-                    }
-                    
-                    return res.json({
-                      success: true,
-                      data: {
-                        ...allInfo,
-                        id: idParam // Preserve original ID so frontend routing stays consistent
-                      }
-                    });
-                  }
-                }
-              }
-            } catch (fallbackErr) {
-              console.error('[Jikan->AllAnime Fallback Error]', fallbackErr.message);
-            }
-
-            return res.status(502).json({ success: false, error: 'Failed to resolve jikan ID: ' + err.message });
-          }
-        }
-
-
-        // Handle AnimeKAI provider
-        if (idParam.startsWith(`${ANIMEKAI_PROVIDER}${ID_SEPARATOR}`)) {
-          try {
-            const slug = idParam.slice(`${ANIMEKAI_PROVIDER}${ID_SEPARATOR}`.length);
-            const infoCacheKey = `kai_info:${slug}`;
-            let info = getCached(infoCacheKey);
-            if (!info) {
-              info = await animeKaiInfo(slug);
-              if (info && info.aniId) setCached(infoCacheKey, info);
-            }
-            if (!info || !info.aniId) return res.status(404).json({ success: false, error: 'Anime not found' });
-
-            const epsCacheKey = `kai_eps:${info.aniId}:${slug}`;
-            let episodes = getCached(epsCacheKey);
-            if (!episodes) {
-              episodes = await animeKaiEpisodes(info.aniId, slug);
-              if (episodes && episodes.length > 0) setCached(epsCacheKey, episodes);
-            }
-
-            const mappedSub = episodes.filter(ep => ep.hasSub).map(ep => ({
-              number: ep.number,
-              title: `Episode ${ep.number}`,
-              episodeId: `${ANIMEKAI_PROVIDER}${ID_SEPARATOR}${slug}${ID_SEPARATOR}${ep.token}`,
-              isFiller: false,
-            }));
-
-            const mappedDub = episodes.filter(ep => ep.hasDub).map(ep => ({
-              number: ep.number,
-              title: `Episode ${ep.number}`,
-              episodeId: `${ANIMEKAI_PROVIDER}${ID_SEPARATOR}${slug}${ID_SEPARATOR}${ep.token}${ID_SEPARATOR}dub`,
-              isFiller: false,
-            }));
-
-            if (action === 'episodes') {
-              return res.json({
-                success: true,
-                data: {
-                  totalEpisodes: episodes.length,
-                  provider: ANIMEKAI_PROVIDER,
-                  episodes: mappedSub,
-                },
-              });
-            }
-
-            return res.json({
-              success: true,
-              data: {
-                id: idParam,
-                name: info.title,
-                jname: info.jname,
-                poster: info.poster,
-                description: info.description,
-                stats: {
-                  type: info.type,
-                  status: info.status,
-                  episodes: { sub: info.sub, dub: info.dub },
-                },
-                genres: info.genres,
-                episodes: { sub: mappedSub, dub: mappedDub },
-                provider: ANIMEKAI_PROVIDER,
-                _aniId: info.aniId,
-              },
-            });
-          } catch (err) {
-            console.error('[AnimeKAI info error]', err.message);
-            return res.status(502).json({ success: false, error: 'Failed to fetch anime info' });
-          }
-        }
-
-        // Handle AllAnime provider
-        if (idParam.startsWith(`${allanimeProvider}${ID_SEPARATOR}`)) {
-          const showId = idParam.split(ID_SEPARATOR)[1];
-          const info = await allanimeInfo(showId);
-          if (info) {
-            if (action === 'episodes') {
-              const category = req.query.category === 'dub' ? 'dub' : 'sub';
-              return res.json({
-                success: true,
-                data: {
-                  totalEpisodes: info.episodes[category]?.length || 0,
-                  provider: allanimeProvider,
-                  episodes: info.episodes[category] || [],
-                },
-              });
-            }
-            return res.json({ success: true, data: info });
-          }
-        }
-
-        return res.status(404).json({ success: false, error: 'Provider not supported or not found' });
-
-      }
-
-
-      if (action === 'servers') {
-        const episodeIdParam = toInternalEpisodeId(String(req.query.episodeId || ''));
-        if (!episodeIdParam) return res.status(400).json({ error: 'Missing episodeId' });
-        
-        // Handle Miruro provider
-        if (episodeIdParam.startsWith(`miruro${ID_SEPARATOR}`)) {
-          return res.json({
-            success: true,
-            data: {
-              episodeId: episodeIdParam,
-              episodeNo: 0,
-              sub: [],
-              dub: [],
-              raw: [],
-              // Miruro handles source resolution internally via the episode ID
-              note: "Miruro handles sources directly via the episode ID"
-            },
-          });
-        }
-
-        // Handle AnimeKAI provider
-        if (episodeIdParam.startsWith(`${ANIMEKAI_PROVIDER}${ID_SEPARATOR}`)) {
-
-            try {
-              const parts = episodeIdParam.slice(`${ANIMEKAI_PROVIDER}${ID_SEPARATOR}`.length).split(ID_SEPARATOR);
-              const slug = parts[0] || '';
-              const epToken = parts[1] || '';
-              const isDub = parts[2] === 'dub';
-              
-              const srvCacheKey = `kai_servers:${epToken}:${slug}`;
-              let servers = getCached(srvCacheKey);
-              if (!servers) {
-                servers = await animeKaiServers(epToken, slug);
-                if (servers) setCached(srvCacheKey, servers);
-              }
-
-              const serverList = isDub ? servers.dub : servers.sub;
-
-
-            return res.json({
-              success: true,
-              data: {
-                episodeId: episodeIdParam,
-                episodeNo: 0,
-                sub: isDub ? [] : serverList.map((s, i) => ({ serverId: i + 1, serverName: s.name, linkId: s.linkId })),
-                dub: isDub ? serverList.map((s, i) => ({ serverId: i + 1, serverName: s.name, linkId: s.linkId })) : [],
-                raw: [],
-              },
-            });
-          } catch (err) {
-            console.error('[AnimeKAI servers error]', err.message);
-            return res.status(502).json({ success: false, error: 'Failed to fetch servers' });
-          }
-        }
-
-        return res.status(404).json({ success: false, error: 'Provider not supported or not found' });
-      }
-
-      if (action === 'sources') {
-        const episodeIdParam = toInternalEpisodeId(String(req.query.episodeId || ''));
-        if (!episodeIdParam) return res.status(400).json({ error: 'Missing episodeId' });
-
-        // Handle AllAnime provider
-        if (episodeIdParam.startsWith(`${allanimeProvider}${ID_SEPARATOR}`)) {
-          try {
-            const parts = episodeIdParam.split(ID_SEPARATOR);
-            const showId = parts[1];
-            const epNum = parts[2] || req.query.episode;
-            const category = (parts[3] || req.query.category) === 'dub' ? 'dub' : 'sub';
-            
-            console.log(`[AllAnime] Fetching sources for ${showId} EP ${epNum} (${category})...`);
-            const allSources = await allanimeSources(showId, epNum, category);
-            if (allSources && allSources.sources.length > 0) {
-              return res.json({
-                success: true,
-                data: {
-                  headers: {
-                    'Referer': allanimeReferer,
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-                  },
-
-                  sources: allSources.sources,
-                  tracks: allSources.tracks || [],
-                  subtitles: [],
-                  intro: null,
-                  outro: null,
-                  provider: allanimeProvider,
-                },
-              });
-            }
-          } catch (err) {
-            console.error('[AllAnime sources error]', err.message);
-          }
-        }
-
-        // Handle Miruro provider
-
-        if (episodeIdParam.startsWith(`miruro${ID_SEPARATOR}`)) {
-          try {
-            const anilistId = episodeIdParam.split(ID_SEPARATOR)[1];
-            const provider = episodeIdParam.split(ID_SEPARATOR)[2];
-            const category = episodeIdParam.split(ID_SEPARATOR)[3];
-            const slug = episodeIdParam.split(ID_SEPARATOR)[4];
-
-            console.log(`[UnifiedResolver] Fetching Miruro sources for ${slug}...`);
-            const srcCacheKey = `miruro_sources:${provider}:${anilistId}:${category}:${slug}`;
-            let sourceData = getCached(srcCacheKey);
-            if (!sourceData) {
-              sourceData = await callMiruroApi(`/watch/${provider}/${anilistId}/${category}/${slug}`);
-              if (sourceData && sourceData.streams) setCached(srcCacheKey, sourceData);
-            }
-            
-            if (!sourceData || !sourceData.streams) {
-              console.log(`[Miruro] No sources found, attempting Vidsrc fallback...`);
-              try {
-                // Resolve AniList ID to MAL ID via Jikan
-                const jikanData = await jikanGet(`/anime?q=${anilistId}&limit=1`); // Jikan search can sometimes take AniList ID or we use anime info
-                // Actually, a better way to resolve AniList ID is via the anime's info on Jikan
-                // But we don't have a direct mapping. Let's try to find it by name.
-                const miruroInfo = await callMiruroApi(`/info/${anilistId}`);
-                if (miruroInfo && miruroInfo.title.romaji) {
-                  const searchData = await jikanGet(`/anime?q=${encodeURIComponent(miruroInfo.title.romaji)}&limit=1`);
-                  const malId = searchData?.data?.[0]?.mal_id;
-                  if (malId) {
-                    const vidsrc = await vidsrcSource(malId, slug); // slug is often the episode number in Miruro sources request
-                    if (vidsrc) {
-                      return res.json({
-                        success: true,
-                        data: {
-                          headers: {
-                            Referer: 'https://vidsrc.me/',
-                            Origin: 'https://vidsrc.me/',
-                            'User-Agent': 'Mozilla/5.0',
-                          },
-                          sources: [],
-                          tracks: [],
-                          subtitles: [],
-                          intro: null,
-                          outro: null,
-                          provider: 'vidsrc',
-                          embedUrl: vidsrc.embedUrl,
-                        },
-                      });
-                    }
-                  }
-                }
-              } catch (err) {
-                console.error('[Miruro->Vidsrc fallback error]', err.message);
-              }
-              return res.status(404).json({ success: false, error: 'No streaming sources found on Miruro' });
-            }
-
-            const isEmbedUrl = (value) => {
-              if (!value || typeof value !== 'string') return false;
-              try {
-                const url = new URL(value);
-                const path = url.pathname.toLowerCase();
-                if (path.includes('/iframe/') || path.includes('/embed/')) return true;
-                if (path.startsWith('/e/') || path.includes('/e/')) return true; // MegaUp style
-                return false;
-              } catch {
-                return false;
-              }
-            };
-
-            // Filter streams: only include actual playable URLs (.m3u8/.mp4),
-            // exclude iframe/embed URLs (e.g. /embed/, /iframe/, /e/)
-            const playableStreams = sourceData.streams.filter(s => {
-              if (!s.url) return false;
-              if (isEmbedUrl(s.url)) return false;
-              const lower = s.url.toLowerCase();
-              // Include M3U8, MP4, and CDN-style URLs
-              return lower.includes('.m3u8') || lower.includes('.mp4') || lower.includes('.webm') || lower.includes('/media/') || !lower.includes(ANIMEKAI_URL);
-            });
-            // Use first iframe/embed URL as fallback embedUrl
-            const embedStream = sourceData.streams.find(s => isEmbedUrl(s.url));
-
-            // Determine correct Referer from the actual stream CDN hostname.
-            // CDNs reject requests with incorrect Referer (e.g. miruro.online).
-            // Extract the Referer from the first playable stream URL.
-            let streamReferer = 'https://megacloud.blog/';
-            if (playableStreams.length > 0) {
-              try {
-                const streamHost = new URL(playableStreams[0].url).hostname;
-                streamReferer = getRefererForHost(streamHost);
-              } catch { /* use default */ }
-            }
-
-            return res.json({
-              success: true,
-              data: {
-                headers: {
-                  'Referer': streamReferer,
-                  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-                },
-
-                sources: playableStreams.map(s => ({
-                  url: s.url,
-                  quality: s.quality || 'auto',
-                  isM3U8: s.url.includes('.m3u8'),
-                })),
-                tracks: sourceData.tracks || [],
-                subtitles: sourceData.subtitles || [],
-                intro: sourceData.intro,
-                outro: sourceData.outro,
-                embedUrl: embedStream?.url || null,
-                embedURL: embedStream?.url || null,
-                provider: 'miruro',
-              },
-            });
-          } catch (err) {
-            console.error('[Miruro sources error]', err.message);
-            return res.status(502).json({ success: false, error: 'Failed to fetch sources from Miruro' });
-          }
-        }
-
-        // Handle Jikan provider — use AnimeKAI for streaming
-        if (episodeIdParam.startsWith(`jikan${ID_SEPARATOR}`)) {
-
-          try {
-            const parts = episodeIdParam.slice(`jikan${ID_SEPARATOR}`.length).split(ID_SEPARATOR);
-            const malId = parts[0];
-            const episodeNum = parseInt(parts[1], 10);
-
-            // Get anime title from Jikan
-            const animeData = await jikanGet(`/anime/${malId}`);
-            const anime = animeData?.data;
-            if (!anime) return res.status(404).json({ success: false, error: 'Anime not found on Jikan' });
-
-            const animeTitle = anime?.title || '';
-
-            // Search for anime on AnimeKAI
-            console.log(`[Jikan->AnimeKAI] Searching for "${animeTitle}"`);
-            const animeKaiResults = await animeKaiSearch(animeTitle);
-            if (!animeKaiResults || animeKaiResults.length === 0) {
-              console.warn(`[Jikan->AnimeKAI] No results for "${animeTitle}"`);
-              return res.status(404).json({ success: false, error: 'Anime not found on AnimeKAI' });
-            }
-
-            // Use the first result
-            const matchedAnime = animeKaiResults[0];
-            const slug = matchedAnime.id.split('::')[1]; // Extract slug from id
-            console.log(`[Jikan->AnimeKAI] Found: ${matchedAnime.name} (${slug})`);
-
-            // Get AnimeKAI info to fetch episodes
-            const animeInfo = await animeKaiInfo(slug);
-            if (!animeInfo.aniId) {
-              console.warn(`[Jikan->AnimeKAI] Failed to get info for ${slug}`);
-              return res.status(404).json({ success: false, error: 'Failed to fetch anime from AnimeKAI' });
-            }
-
-            // Get AnimeKAI episodes
-            const episodes = await animeKaiEpisodes(animeInfo.aniId, slug);
-            console.log(`[Jikan->AnimeKAI] Found ${episodes.length} episodes, looking for episode ${episodeNum}`);
-
-            // Find the episode that matches the requested episode number
-            const targetEpisode = episodes.find(ep => ep.number === episodeNum);
-            if (!targetEpisode) {
-              console.warn(`[Jikan->AnimeKAI] Episode ${episodeNum} not found`);
-              return res.status(404).json({ success: false, error: `Episode ${episodeNum} not found` });
-            }
-
-            const epToken = targetEpisode.token;
-            const category = req.query.category === 'dub' ? 'dub' : 'sub';
-            const serverId = req.query.server || '';
-
-            // Get servers list to find the linkId
-            const srvCacheKey = `kai_servers:${epToken}:${slug}`;
-            let servers = getCached(srvCacheKey);
-            if (!servers) {
-              servers = await animeKaiServers(epToken, slug);
-              if (servers) setCached(srvCacheKey, servers);
-            }
-
-            const serverList = category === 'dub' ? servers.dub : servers.sub;
-            if (serverList.length === 0) {
-              return res.status(404).json({ success: false, error: 'No servers available' });
-            }
-            
-            // Find the linkId
-            let linkId;
-            if (serverId && !/^\d+$/.test(serverId)) {
-              linkId = serverId;
-            } else {
-              const serverIdx = parseInt(serverId, 10) - 1;
-              const matchedServer = (serverIdx >= 0 && serverIdx < serverList.length) ? serverList[serverIdx] : serverList[0];
-              linkId = matchedServer.linkId;
-            }
-            
-            // Build proper episodeId for sources call
-            const fullEpisodeId = `${ANIMEKAI_PROVIDER}${ID_SEPARATOR}${slug}${ID_SEPARATOR}${epToken}${category === 'dub' ? ID_SEPARATOR + 'dub' : ''}`;
-            
-            const srcCacheKey = `kai_sources:${linkId}:${fullEpisodeId}`;
-            let source = getCached(srcCacheKey);
-            if (!source) {
-              source = await animeKaiSource(linkId, fullEpisodeId);
-              if (source && source.sources?.length > 0) setCached(srcCacheKey, source);
-            }
-            
-            // If primary server returned no sources, try remaining servers
-            if ((!source || !source.sources?.length) && serverList.length > 1) {
-              console.log(`[Jikan->AnimeKAI] Primary server (${linkId}) returned no sources, trying alternate servers...`);
-              for (const altServer of serverList) {
-                if (altServer.linkId === linkId) continue;
-                const altCacheKey = `kai_sources:${altServer.linkId}:${fullEpisodeId}`;
-                let altSource = getCached(altCacheKey);
-                if (!altSource) {
-                  altSource = await animeKaiSource(altServer.linkId, fullEpisodeId);
-                  if (altSource && altSource.sources?.length > 0) setCached(altCacheKey, altSource);
-                }
-                if (altSource && altSource.sources?.length > 0) {
-                  console.log(`[Jikan->AnimeKAI] Alternate server ${altServer.name} returned sources`);
-                  source = altSource;
-                  break;
-                }
-              }
-            }
-            
-            if (!source || !source.sources?.length) {
-              console.log(`[Jikan->AnimeKAI] No sources found, trying Vidsrc fallback...`);
-              const vidsrc = await vidsrcSource(malId, episodeNum);
-              if (vidsrc) {
-                return res.json({
-                  success: true,
-                  data: {
-                    headers: {
-                      Referer: 'https://vidsrc.me/',
-                      Origin: 'https://vidsrc.me/',
-                      'User-Agent': 'Mozilla/5.0',
-                    },
-                    sources: [],
-                    tracks: [],
-                    subtitles: [],
-                    intro: null,
-                    outro: null,
-                    provider: 'vidsrc',
-                    embedUrl: vidsrc.embedUrl,
-                  },
-                });
-              }
-              return res.status(404).json({ success: false, error: 'No streaming sources found' });
-            }
-
-            // Extract referer from embed URL (megaup.nl for AnimeKAI)
-            let embedHost = 'https://megaup.nl';
-            if (source.embedUrl) {
-              try {
-                embedHost = new URL(source.embedUrl).origin;
-              } catch {}
-            }
-
-            console.log(`[Jikan->AnimeKAI] Found ${source.sources.length} sources for episode ${episodeNum}`);
-
-            return res.json({
-              success: true,
-              data: {
-                headers: {
-                  Referer: embedHost + '/',
-                  Origin: embedHost,
-                  'User-Agent': 'Mozilla/5.0',
-                },
-                sources: source.sources.map(s => ({
-                  url: s.file || s.url,
-                  quality: s.label || 'auto',
-                  isM3U8: (s.file || s.url || '').includes('.m3u8'),
-                })),
-                tracks: source.tracks || [],
-                subtitles: (source.tracks || []).filter(t => t.kind === 'captions'),
-                intro: source.skip?.intro ? { start: source.skip.intro[0], end: source.skip.intro[1] } : null,
-                outro: source.skip?.outro ? { start: source.skip.outro[0], end: source.skip.outro[1] } : null,
-                provider: 'jikan->animekai',
-                embedURL: source.embedUrl || null,
-              },
-            });
-          } catch (err) {
-            console.error('[Jikan->AnimeKAI sources error]', err.message);
-            return res.status(502).json({ success: false, error: 'Failed to fetch streaming sources' });
-          }
-        }
-
-        // Handle AnimeKAI provider
-        if (episodeIdParam.startsWith(`${ANIMEKAI_PROVIDER}${ID_SEPARATOR}`)) {
-          try {
-            const parts = episodeIdParam.slice(`${ANIMEKAI_PROVIDER}${ID_SEPARATOR}`.length).split(ID_SEPARATOR);
-            const slug = parts[0] || '';
-            const epToken = parts[1] || '';
-            const category = req.query.category === 'dub' ? 'dub' : 'sub';
-            const serverId = req.query.server || '';
-
-            // Get servers list to find the linkId
-            const srvCacheKey = `kai_servers:${epToken}:${slug}`;
-            let servers = getCached(srvCacheKey);
-            if (!servers) {
-              servers = await animeKaiServers(epToken, slug);
-              if (servers) setCached(srvCacheKey, servers);
-            }
-
-            const serverList = category === 'dub' ? servers.dub : servers.sub;
-            if (serverList.length === 0) {
-              return res.status(404).json({ success: false, error: 'No servers available' });
-            }
-            
-            // Find the linkId - either by serverId number or use the provided value directly if it looks like a linkId
-            let linkId;
-            if (serverId && !/^\d+$/.test(serverId)) {
-              // serverId looks like a linkId (not a pure number)
-              linkId = serverId;
-            } else {
-              // serverId is a 1-indexed number or empty - find by index or use first server
-              const serverIdx = parseInt(serverId, 10) - 1;
-              const matchedServer = (serverIdx >= 0 && serverIdx < serverList.length) ? serverList[serverIdx] : serverList[0];
-              linkId = matchedServer.linkId;
-            }
-            
-            const srcCacheKey = `kai_sources:${linkId}:${episodeIdParam}`;
-            let source = getCached(srcCacheKey);
-            if (!source) {
-              source = await animeKaiSource(linkId, episodeIdParam);
-              if (source && source.sources?.length > 0) setCached(srcCacheKey, source);
-            }
-            
-            // If primary server returned no sources, try remaining servers
-            // Different servers may use different CDN backends — some may not block datacenter IPs
-            if ((!source || !source.sources?.length) && serverList.length > 1) {
-              console.log(`[AnimeKAI] Primary server (${linkId}) returned no sources, trying ${serverList.length - 1} alternate servers...`);
-              for (const altServer of serverList) {
-                if (altServer.linkId === linkId) continue; // Skip the one we already tried
-                const altCacheKey = `kai_sources:${altServer.linkId}:${episodeIdParam}`;
-                let altSource = getCached(altCacheKey);
-                if (!altSource) {
-                  altSource = await animeKaiSource(altServer.linkId, episodeIdParam);
-                  if (altSource && altSource.sources?.length > 0) setCached(altCacheKey, altSource);
-                }
-                if (altSource && altSource.sources?.length > 0) {
-                  console.log(`[AnimeKAI] Alternate server ${altServer.name} (${altServer.linkId}) returned sources`);
-                  source = altSource;
-                  break;
-                }
-              }
-            }
-            if (!source || !source.sources?.length) {
-              console.log(`[AnimeKAI] No sources found, attempting Vidsrc fallback...`);
-              try {
-                const info = await animeKaiInfo(slug);
-                if (info && info.title) {
-                  const jikanData = await jikanGet(`/anime?q=${encodeURIComponent(info.title)}&limit=1`);
-                  const malId = jikanData?.data?.[0]?.mal_id;
-                  if (malId) {
-                    const vidsrc = await vidsrcSource(malId, parseInt(episodeIdParam.split(ID_SEPARATOR).pop() || '1'));
-                    if (vidsrc) {
-                      return res.json({
-                        success: true,
-                        data: {
-                          headers: {
-                            Referer: 'https://vidsrc.me/',
-                            Origin: 'https://vidsrc.me/',
-                            'User-Agent': 'Mozilla/5.0',
-                          },
-                          sources: [],
-                          tracks: [],
-                          subtitles: [],
-                          intro: null,
-                          outro: null,
-                          provider: 'vidsrc',
-                          embedUrl: vidsrc.embedUrl,
-                        },
-                      });
-                    }
-                  }
-                }
-              } catch (err) {
-                console.error('[AnimeKAI->Vidsrc fallback error]', err.message);
-              }
-              return res.status(404).json({ success: false, error: 'No streaming sources found' });
-            }
-
-
-
-            // Extract referer from embed URL (megaup.nl for AnimeKAI)
-            let embedHost = 'https://megaup.nl';
-            if (source.embedUrl) {
-              try {
-                embedHost = new URL(source.embedUrl).origin;
-              } catch {}
-            }
-
-            return res.json({
-              success: true,
-              data: {
-                headers: {
-                  Referer: embedHost + '/',
-                  Origin: embedHost,
-                  'User-Agent': 'Mozilla/5.0',
-                },
-                sources: source.sources.map(s => ({
-                  url: s.file || s.url,
-                  quality: s.label || 'auto',
-                  isM3U8: (s.file || s.url || '').includes('.m3u8'),
-                })),
-                tracks: source.tracks || [],
-                subtitles: (source.tracks || []).filter(t => t.kind === 'captions'),
-                intro: source.skip?.intro ? { start: source.skip.intro[0], end: source.skip.intro[1] } : null,
-                outro: source.skip?.outro ? { start: source.skip.outro[0], end: source.skip.outro[1] } : null,
-                provider: ANIMEKAI_PROVIDER,
-                embedURL: source.embedUrl || null,
-              },
-            });
-          } catch (err) {
-            console.error('[AnimeKAI sources error]', err.message);
-            return res.status(502).json({ success: false, error: 'Failed to fetch sources' });
-          }
-        }
-
-        return res.status(404).json({ success: false, error: 'Provider not supported or not found' });
-      }
-    
     return res.status(400).json({ success: false, error: `Unknown action: ${action}` });
   } catch (err) {
-
     console.error('[aniwatch] Adapter error:', err.message);
-    return res.status(500).json({ success: false, error: err.message || 'Internal error' });
+    const isProd = process.env.NODE_ENV === 'production';
+    return res.status(500).json({ success: false, error: isProd ? 'Internal server error' : (err.message || 'Internal error') });
   }
 });
 
+
+// Negative cache for unreachable stream hosts (TTL: 5 minutes)
+const deadHosts = new Map();
+const DEAD_HOST_TTL = 5 * 60 * 1000;
 
 // Stream proxy for video content - handles M3U8 and video segments
 // Uses Node.js http/https modules directly (NOT fetch/undici) to avoid
@@ -4096,15 +1736,16 @@ app.get('/stream', async (req, res) => {
   const targetUrl = req.query.url;
   const headersParam = req.query.h;
   
-  if (!targetUrl) {
+  if (!targetUrl || typeof targetUrl !== 'string') {
     return res.status(400).json({ error: 'Missing url parameter' });
   }
   
   let target;
   try {
-    target = new URL(targetUrl);
-  } catch {
-    return res.status(400).json({ error: 'Invalid url parameter' });
+    target = await assertSafeExternalUrl(targetUrl);
+  } catch (err) {
+    const status = err.statusCode || 400;
+    return res.status(status).json({ error: err.message || 'Invalid url parameter' });
   }
   
   // Fail fast if upstream host is marked dead
@@ -4116,7 +1757,7 @@ app.get('/stream', async (req, res) => {
   
   // Parse custom headers if provided (base64 encoded JSON)
   let customHeaders = {};
-  if (headersParam) {
+  if (headersParam && typeof headersParam === 'string') {
     try {
       const decoded = Buffer.from(headersParam, 'base64').toString('utf-8');
       customHeaders = JSON.parse(decoded);
@@ -4124,11 +1765,12 @@ app.get('/stream', async (req, res) => {
       // Ignore parsing errors
     }
   }
+  const safeCustomHeaders = sanitizeProxyHeaders(customHeaders);
   
   // Get the correct referer for this CDN
   const referer = getRefererForHost(
     target.hostname, 
-    customHeaders.Referer || customHeaders.referer
+    safeCustomHeaders.Referer
   );
   
    // Build upstream request — keep headers minimal and browser-like.
@@ -4142,9 +1784,9 @@ app.get('/stream', async (req, res) => {
    };
 
   
-  // Merge custom headers (they take priority)
-  Object.entries(customHeaders).forEach(([key, value]) => {
-    if (value && typeof value === 'string' && key.toLowerCase() !== 'referer') {
+  // Merge allowlisted custom headers (they take priority)
+  Object.entries(safeCustomHeaders).forEach(([key, value]) => {
+    if (key.toLowerCase() !== 'referer') {
       upstreamHeaders[key] = value;
     }
   });
@@ -4293,11 +1935,38 @@ app.get('/stream', async (req, res) => {
     
     const contentType = response.contentType || '';
     
-    // Strict HTML rejection for ALL media proxy requests (playlists & segments)
+    // Strict HTML rejection for ALL media proxy requests (except disguised .html TS segments starting with 0x47)
     if (contentType.toLowerCase().includes('text/html') || contentType.toLowerCase().includes('application/xhtml+xml')) {
-      response.stream.resume(); // drain
-      console.warn(`[stream-proxy] Rejected HTML response upstream: ${target.pathname} (contentType: ${contentType})`);
-      return res.status(502).json({ error: 'Upstream returned HTML instead of media' });
+      let isDisguisedTs = false;
+      if (pathname.endsWith('.html')) {
+        try {
+          isDisguisedTs = await new Promise((resolve) => {
+            const onData = (chunk) => {
+              response.stream.removeListener('data', onData);
+              response.stream.removeListener('error', onErr);
+              response.stream.pause();
+              response.stream.unshift(chunk);
+              const isTs = chunk[0] === 0x47;
+              const isPngWrapped = chunk.length >= 4 && chunk[0] === 0x89 && chunk[1] === 0x50 && chunk[2] === 0x4e && chunk[3] === 0x47;
+              resolve(isTs || isPngWrapped);
+            };
+            const onErr = () => {
+              response.stream.removeListener('data', onData);
+              response.stream.removeListener('error', onErr);
+              resolve(false);
+            };
+            response.stream.on('data', onData);
+            response.stream.on('error', onErr);
+          });
+        } catch {
+          isDisguisedTs = false;
+        }
+      }
+      if (!isDisguisedTs) {
+        response.stream.resume(); // drain
+        console.warn(`[stream-proxy] Rejected HTML response upstream: ${target.pathname} (contentType: ${contentType})`);
+        return res.status(502).json({ error: 'Upstream returned HTML instead of media' });
+      }
     }
     
     const isM3U8 = contentType.toLowerCase().includes('mpegurl') || 
@@ -4320,7 +1989,9 @@ app.get('/stream', async (req, res) => {
               response.stream.removeListener('error', onError);
               response.stream.pause();
               response.stream.unshift(chunk);
-              resolve(chunk[0] === 0x47);
+              const isTs = chunk[0] === 0x47;
+              const isPngWrapped = chunk.length >= 4 && chunk[0] === 0x89 && chunk[1] === 0x50 && chunk[2] === 0x4e && chunk[3] === 0x47;
+              resolve(isTs || isPngWrapped);
             };
             const onError = (err) => {
               response.stream.removeListener('data', onData);
@@ -4411,12 +2082,11 @@ app.get('/stream', async (req, res) => {
       return res.send(textStr);
     }
     
-    // Rewrite URLs in M3U8 playlist to go through our proxy
+    // Rewrite URLs in M3U8 playlist to go through our proxy (root-relative to avoid Host header injection)
     const baseUrl = new URL('.', target.toString()).toString();
-    // Use X-Forwarded-Proto header to detect HTTPS (Render/Heroku/etc terminate SSL at load balancer)
-    const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
-    const proxyBase = `${protocol}://${req.get('host')}/stream?`;
-    const headersB64 = Buffer.from(JSON.stringify({ Referer: workingReferer })).toString('base64');
+    const proxyBase = '/stream?';
+    const propagatedHeaders = { ...safeCustomHeaders, Referer: workingReferer };
+    const headersB64 = Buffer.from(JSON.stringify(propagatedHeaders)).toString('base64');
     
     // First pass: rewrite URI="..." inside tag lines (#EXT-X-KEY, #EXT-X-MAP, etc.)
     const firstPass = textStr.replace(/URI="([^"]+)"/g, (_match, uri) => {
@@ -4463,6 +2133,9 @@ app.get('/stream', async (req, res) => {
     
   } catch (error) {
     console.error('[stream-proxy] Fetch error:', error);
+    if (error.statusCode === 403 || error.statusCode === 400) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
     const code = error.code || '';
     const msg = error.message || '';
     if (code === 'ENOTFOUND' || code === 'ECONNREFUSED' || code === 'ETIMEDOUT' || code === 'EAI_AGAIN' || msg === 'Request timeout') {
@@ -4471,7 +2144,7 @@ app.get('/stream', async (req, res) => {
       deadHosts.set(hostname, Date.now());
       return res.status(503).json({ error: 'Upstream Unreachable', reason: code || 'TIMEOUT' });
     }
-    res.status(500).json({ error: 'Failed to fetch stream', details: error.message });
+    res.status(500).json({ error: 'Failed to fetch stream' });
   }
 });
 
@@ -4533,26 +2206,50 @@ async function getAnimeInfo(animeSlug) {
  * 
  * Stores in the SAME history field as the website uses
  */
+async function resolveCliFirebaseUid(req) {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    const idToken = authHeader.slice(7).trim();
+    if (!idToken) return null;
+    const decoded = await admin.auth().verifyIdToken(idToken);
+    return decoded.uid;
+  }
+  const rawUid = req.headers['x-firebase-uid'];
+  if (typeof rawUid !== 'string') return null;
+  const trimmed = rawUid.trim();
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(trimmed)) return null;
+  return trimmed;
+}
+
 app.post('/api/cli/sync-watch', async (req, res) => {
   try {
-    const firebaseUid = req.headers['x-firebase-uid'];
-    
+    let firebaseUid;
+    try {
+      firebaseUid = await resolveCliFirebaseUid(req);
+    } catch {
+      return res.status(401).json({ error: 'Invalid authentication token' });
+    }
+
     if (!firebaseUid) {
-      return res.status(401).json({ error: 'Missing X-Firebase-UID header' });
+      return res.status(401).json({ error: 'Missing or invalid authentication credentials' });
     }
     
-    const { animeSlug, animeTitle, episodeNum, malId: providedMalId } = req.body;
+    const { animeSlug, animeTitle, episodeNum, malId: providedMalId } = req.body || {};
     
-    if (!animeSlug || !animeTitle) {
+    if (typeof animeSlug !== 'string' || typeof animeTitle !== 'string' || !animeSlug.trim() || !animeTitle.trim()) {
       return res.status(400).json({ error: 'Missing required fields: animeSlug, animeTitle' });
     }
+    if (animeSlug.length > 300 || animeTitle.length > 300) {
+      return res.status(400).json({ error: 'Field length exceeds maximum allowed' });
+    }
     
-    console.log(`[cli-sync] Syncing for user ${firebaseUid}: ${animeTitle} (${animeSlug}), ep=${episodeNum}`);
+    console.log(`[cli-sync] Syncing for user ${firebaseUid}: ${animeTitle.trim()} (${animeSlug.trim()}), ep=${episodeNum}`);
     
     // Get malId - either from request or fetch from API
-    let malId = parseInt(providedMalId) || 0;
+    let malId = parseInt(providedMalId, 10) || 0;
+    if (!Number.isSafeInteger(malId) || malId < 0) malId = 0;
     if (!malId) {
-      const animeInfo = await getAnimeInfo(animeSlug);
+      const animeInfo = await getAnimeInfo(animeSlug.trim());
       if (animeInfo) {
         malId = animeInfo.malId;
       }
@@ -4567,11 +2264,12 @@ app.post('/api/cli/sync-watch', async (req, res) => {
     }
     
     const userData = userDoc.data();
-    let history = userData.history || [];
+    let history = Array.isArray(userData.history) ? userData.history : [];
     
     // Use malId as animeId, episodeNum as episodeId (same format as website)
     const animeId = malId;
-    const episodeId = parseInt(episodeNum) || 1;
+    const parsedEp = parseInt(episodeNum, 10);
+    const episodeId = (Number.isSafeInteger(parsedEp) && parsedEp > 0) ? parsedEp : 1;
     
     // Find existing entry for this anime (by animeId/malId)
     const existingIndex = history.findIndex(item => item.animeId === animeId);
@@ -4584,8 +2282,8 @@ app.post('/api/cli/sync-watch', async (req, res) => {
       timestamp: Math.floor(now.getTime() / 1000),
       lastWatched: now,
       // Add slug for CLI compatibility
-      animeSlug,
-      animeTitle
+      animeSlug: animeSlug.trim(),
+      animeTitle: animeTitle.trim()
     };
     
     if (existingIndex >= 0) {
@@ -4605,12 +2303,12 @@ app.post('/api/cli/sync-watch', async (req, res) => {
     // Update user document
     await userRef.update({ history });
     
-    console.log(`[cli-sync] Successfully synced: ${animeTitle} ep ${episodeNum} (malId: ${malId})`);
+    console.log(`[cli-sync] Successfully synced: ${animeTitle.trim()} ep ${episodeId} (malId: ${malId})`);
     res.json({ success: true, message: 'Watch history synced', malId });
     
   } catch (error) {
     console.error('[cli-sync] Error:', error);
-    res.status(500).json({ error: 'Internal server error', details: error.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -4838,6 +2536,16 @@ app.get('/api/torrent-stream', async (req, res) => {
   });
 
   if (!magnet && !torrentFile) return res.status(400).json({ error: 'Missing magnet or torrentFile parameter' });
+  if (magnet && !String(magnet).startsWith('magnet:?')) {
+    return res.status(400).json({ error: 'Invalid magnet URI' });
+  }
+  if (torrentFile) {
+    try {
+      await assertSafeExternalUrl(String(torrentFile));
+    } catch (err) {
+      return res.status(err.statusCode || 400).json({ error: err.message || 'Invalid torrentFile URL' });
+    }
+  }
   if (clientDisconnected) return;
 
 
@@ -5051,16 +2759,18 @@ app.get('/api/torrent-stream', async (req, res) => {
     let file;
     if (episode) {
       const epNum = parseInt(episode, 10);
-      const ep2 = epNum.toString().padStart(2, '0');
-      const ep3 = epNum.toString().padStart(3, '0');
-      const epPattern = new RegExp(`(\\D|^)(0*${epNum})(\\D|$)`);
-      
-      // Try to find file matching episode number
-      file = videoFiles.find(f => epPattern.test(f.name)) || 
-             videoFiles.find(f => f.name.includes(ep2) || f.name.includes(ep3));
-             
-      if (file) {
-        console.log(`[torrent] Selected file for episode ${episode}: ${file.name}`);
+      if (Number.isInteger(epNum) && epNum > 0) {
+        const ep2 = epNum.toString().padStart(2, '0');
+        const ep3 = epNum.toString().padStart(3, '0');
+        const epPattern = new RegExp(`(\\D|^)(0*${epNum})(\\D|$)`);
+        
+        // Try to find file matching episode number
+        file = videoFiles.find(f => epPattern.test(f.name)) || 
+               videoFiles.find(f => f.name.includes(ep2) || f.name.includes(ep3));
+               
+        if (file) {
+          console.log(`[torrent] Selected file for episode ${episode}: ${file.name}`);
+        }
       }
     }
 
@@ -5261,9 +2971,12 @@ app.get('/api/torrent-stream', async (req, res) => {
     else if (file.name.endsWith('.webm')) contentType = 'video/webm';
 
     if (range) {
-      const parts = range.replace(/bytes=/, "").split("-");
-      const start = parseInt(parts[0], 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+      const parsedRange = parseByteRange(range, fileSize);
+      if (!parsedRange) {
+        res.set('Content-Range', `bytes */${fileSize}`);
+        return res.status(416).end();
+      }
+      const { start, end } = parsedRange;
       const chunksize = (end - start) + 1;
       
       res.writeHead(206, {
@@ -5300,9 +3013,10 @@ app.get('/api/torrent-stream', async (req, res) => {
     }
   } catch (error) {
     console.error('[torrent-stream] Error:', error);
+    const isProdEnv = process.env.NODE_ENV === 'production';
     res.status(error.message === 'Torrent metadata timeout' ? 503 : 500).json({ 
       error: 'Torrent streaming failed', 
-      details: error.message 
+      details: isProdEnv ? 'An unexpected error occurred' : error.message 
     });
   }
 });
@@ -5316,6 +3030,9 @@ app.get('/api/subtitles', async (req, res) => {
   const { anilistId, episode } = req.query;
   if (!anilistId || !episode) {
     return res.status(400).json({ error: 'Missing anilistId or episode' });
+  }
+  if (!isPositiveIntString(anilistId) || !isPositiveIntString(episode)) {
+    return res.status(400).json({ error: 'Invalid anilistId or episode parameter' });
   }
 
   const jimakuToken = process.env.JIMAKU_API_TOKEN;
@@ -5358,9 +3075,9 @@ app.get('/api/subtitles', async (req, res) => {
     const entries = await searchRes.json();
     if (!Array.isArray(entries) || entries.length === 0) return res.json({ tracks: [] });
 
-    const entryId = entries[0].id;
+    const entryId = encodeURIComponent(String(entries[0].id));
     const filesRes = await fetch(
-      `https://jimaku.cc/api/entries/${entryId}/files?episode=${episode}`,
+      `https://jimaku.cc/api/entries/${entryId}/files?episode=${encodeURIComponent(String(episode))}`,
       { headers: jimakuHeaders, signal: AbortSignal.timeout(8000) }
     );
     if (!filesRes.ok) return res.json({ tracks: [] });
@@ -5410,7 +3127,8 @@ app.get('/api/torrent-search', async (req, res) => {
   const { title, romaji, episode, dub, isMovie } = req.query;
   if (!title && !romaji) return res.status(400).json({ error: 'Missing title or romaji param' });
 
-  const epNum = parseInt(episode || '1', 10);
+  const parsedEp = parseInt(episode || '1', 10);
+  const epNum = (Number.isInteger(parsedEp) && parsedEp > 0) ? parsedEp : 1;
   const isDub = dub === 'true';
   const isMovieMode = isMovie === 'true';
   const ep2 = epNum.toString().padStart(2, '0');
@@ -5657,10 +3375,15 @@ setInterval(() => {
  */
 app.get('/api/cli/history', async (req, res) => {
   try {
-    const firebaseUid = req.headers['x-firebase-uid'];
-    
+    let firebaseUid;
+    try {
+      firebaseUid = await resolveCliFirebaseUid(req);
+    } catch {
+      return res.status(401).json({ error: 'Invalid authentication token' });
+    }
+
     if (!firebaseUid) {
-      return res.status(401).json({ error: 'Missing X-Firebase-UID header' });
+      return res.status(401).json({ error: 'Missing or invalid authentication credentials' });
     }
     
     const db = getDb();
@@ -5672,7 +3395,7 @@ app.get('/api/cli/history', async (req, res) => {
     }
     
     const userData = userDoc.data();
-    let history = userData.history || [];
+    let history = Array.isArray(userData.history) ? userData.history : [];
     
     // Sort by lastWatched, most recent first
     history.sort((a, b) => {
@@ -5695,33 +3418,51 @@ app.get('/api/cli/history', async (req, res) => {
     
   } catch (error) {
     console.error('[cli-history] Error:', error);
-    res.status(500).json({ error: 'Internal server error', details: error.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
-// Health check — always at /api/health and /health (for Render + UptimeRobot)
-// HEAD support is required by UptimeRobot which sends HEAD requests, not GET
+// HEAD support for UptimeRobot health monitors (GET handlers are registered above)
 app.head('/health', (req, res) => res.sendStatus(200));
-app.get('/health', (req, res) => res.json({ status: 'ok', service: 'nyanime-api' }));
 app.head('/api/health', (req, res) => res.sendStatus(200));
-app.get('/api/health', (req, res) => {
-  res.json({
-    status: 'ok',
-    service: 'nyanime-api',
-    version: '1.0.0',
-    time: new Date().toISOString()
-  });
-});
 
 // Serve React frontend from dist/ (production build)
 // In dev mode, Vite handles the frontend on its own port via concurrently
+
+// Block sensitive config/dot files and cloud metadata paths from being served
+app.use((req, res, next) => {
+  const p = req.path.toLowerCase();
+  // Block: _headers, _redirects, .env*, .claude/, .git/, *.json.local, settings files, cloud IMDS paths
+  if (
+    p === '/_headers' ||
+    p === '/_redirects' ||
+    p.startsWith('/.claude') ||
+    p.startsWith('/.env') ||
+    p.startsWith('/.git') ||
+    p.endsWith('.local.json') ||
+    p.endsWith('.local') ||
+    p === '/netlify.toml' ||
+    p === '/render.yaml' ||
+    p === '/vercel.json' ||
+    p.startsWith('/computemetadata') ||
+    p.startsWith('/latest/meta-data') ||
+    p.startsWith('/latest/user-data') ||
+    p.startsWith('/metadata/instance') ||
+    p.startsWith('/opc/v1/') ||
+    p.startsWith('/opc/v2/')
+  ) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  next();
+});
+
 const distDir = path.join(__dirname, 'dist');
 if (fs.existsSync(path.join(distDir, 'index.html'))) {
   console.log('[server] Serving React frontend from dist/');
   app.use(express.static(distDir, { maxAge: '1d', etag: true }));
   // SPA fallback — send index.html for all non-API routes
   app.use((req, res, next) => {
-    if (req.path.startsWith('/api/') || req.path.startsWith('/aniwatch') ||
+    if (req.path.startsWith('/api/') || req.path === '/api' || req.path.startsWith('/aniwatch') ||
         req.path.startsWith('/stream') || req.path.startsWith('/torrent-stream') ||
         req.path.startsWith('/proxy') || req.path.startsWith('/subtitle')) {
       return next();
@@ -5735,13 +3476,20 @@ if (fs.existsSync(path.join(distDir, 'index.html'))) {
   });
 }
 
+// 404 JSON fallback for unmatched API/stream routes (avoids Express finalhandler CSP override)
+app.use((req, res) => {
+  res.status(404).json({ success: false, error: 'Not found' });
+});
+
 
 // Global Error Handler
 app.use((err, req, res, next) => {
   console.error(`[error] ${err.stack}`);
-  res.status(err.status || 500).json({
+  const status = err.status || err.statusCode || 500;
+  const isProd = process.env.NODE_ENV === 'production';
+  res.status(status).json({
     success: false,
-    error: err.message || 'Internal Server Error',
+    error: (isProd && status >= 500) ? 'Internal Server Error' : (err.message || 'Internal Server Error'),
   });
 });
 
@@ -5770,8 +3518,8 @@ server.on('error', (error) => {
     console.warn('[startup] IPv6 bind unavailable, falling back to 0.0.0.0');
     app.listen({ port: PORT, host: '0.0.0.0' }, () => {
       console.log(`Server running on 0.0.0.0:${PORT}`);
-      runProviderHealthCheck('startup').catch((err) => {
-        console.warn('[provider-health] Startup probe failed:', err?.message || err);
+      warmBrowseCache().catch((err) => {
+        console.warn('[browse] Warm-up error:', err?.message || err);
       });
     });
     return;

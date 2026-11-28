@@ -9,9 +9,9 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: geolocation=(), microphone=(), camera=()
   
-  # Content Security Policy (adjust as needed)
-  # Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net https://www.googletagmanager.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: blob:; font-src 'self' data:; connect-src 'self' https://api.jikan.moe https://consumet.nyanime.qzz.io https://nyanime-backend-v2.onrender.com https://firebasestorage.googleapis.com; frame-src 'self' https://www.youtube.com; media-src 'self' https: blob:
-  
+  # Content Security Policy
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https: blob:; connect-src 'self' https: http://localhost:4000 http://127.0.0.1:4000 wss: blob:; frame-src 'self' https://www.youtube.com https:; media-src 'self' https: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+
   # Performance Headers
   Cache-Control: public, max-age=0, must-revalidate
 

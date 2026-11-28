@@ -104,7 +104,7 @@ export const SEO: React.FC<SEOMetaData> = ({
       {/* Schema.org Structured Data */}
       {jsonLd && (
         <script type="application/ld+json">
-          {JSON.stringify(jsonLd)}
+          {JSON.stringify(jsonLd).replace(/</g, '\\u003c')}
         </script>
       )}
     </Helmet>

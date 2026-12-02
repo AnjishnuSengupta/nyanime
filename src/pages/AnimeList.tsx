@@ -242,6 +242,13 @@ const AnimeList = () => {
   const pageTitle = `${getCategoryTitle()} - Watch Online | Nyanime`;
   const pageDescription = `Browse and watch ${getCategoryTitle().toLowerCase()} on Nyanime. Stream your favorite anime series online.`;
 
+  const canonicalParams = new URLSearchParams();
+  if (category && category !== 'all') canonicalParams.set('category', category);
+  if (genre) canonicalParams.set('genre', genre);
+  if (query) canonicalParams.set('query', query);
+  const canonicalQuery = canonicalParams.toString();
+  const canonicalUrl = `https://www.nyanime.qd.je/anime${canonicalQuery ? `?${canonicalQuery}` : ''}`;
+
   return (
     <div className="min-h-screen bg-anime-darker">
       <SEO
@@ -256,7 +263,7 @@ const AnimeList = () => {
           ...(genre ? [genre, 'anime'] : []),
           ...(query ? [query] : [])
         ]}
-        canonicalUrl={`https://nyanime.qzz.io/list${category ? `?category=${category}` : ''}${genre ? `&genre=${genre}` : ''}${query ? `&query=${query}` : ''}`}
+        canonicalUrl={canonicalUrl}
         jsonLd={getCollectionSchema({
           name: getCategoryTitle(),
           description: pageDescription,

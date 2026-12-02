@@ -1,21 +1,8 @@
-/**
- * Aniwatch API Service — Frontend client
- * 
- * Calls server-side API routes that adapt AnimeKAI providers.
- * No direct frontend scraper calls are used.
- * 
- * Server routes:
- *   - Vercel:     /api/aniwatch?action=...
- *   - Render:     /aniwatch?action=...
- *   - Cloudflare: /aniwatch?action=...
- *   - Dev (Vite): /aniwatch?action=... (proxied by Vite dev server)
- * 
- * Any fallback behavior is handled server-side only.
- */
+import { getBackendUrl } from '@/lib/apiConfig';
 
-// ============================================================================
-// TYPES & INTERFACES
-// ============================================================================
+/**
+ * Frontend client for server-side /aniwatch routes (Vercel, Render, Cloudflare, Netlify).
+ */
 
 export interface AniwatchSearchResult {
   id: string;
@@ -93,17 +80,8 @@ export interface EpisodeInfo {
   isFiller?: boolean;
 }
 
-// ============================================================================
-// API CONFIGURATION
-// ============================================================================
-
-// Cache duration in milliseconds
-const CACHE_DURATION = 5 * 60 * 1000; // 5 minutes
+const CACHE_DURATION = 5 * 60 * 1000;
 const DEBUG_MATCHING = import.meta.env.DEV && import.meta.env.VITE_DEBUG_ANIWATCH_MATCHING === '1';
-
-// ============================================================================
-// CACHING SYSTEM
-// ============================================================================
 
 interface CacheEntry<T> {
   data: T;
@@ -140,10 +118,6 @@ class SimpleCache {
     this.cache.delete(key);
   }
 }
-
-// ============================================================================
-// ANIWATCH API SERVICE CLASS
-// ============================================================================
 
 class AniwatchApiService {
   private cache = new SimpleCache();
@@ -213,8 +187,7 @@ class AniwatchApiService {
    */
   private buildActionUrl(action: string, params: Record<string, string> = {}): string {
     const searchParams = new URLSearchParams({ action, ...params });
-    const baseUrl = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? '' : 'https://backend.nyanime.qzz.io');
-    // Ensure baseUrl doesn't end with slash if it exists
+    const baseUrl = getBackendUrl();
     const normalizedBase = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
     return `${normalizedBase}/aniwatch?${searchParams.toString()}`;
   }
@@ -223,8 +196,6 @@ class AniwatchApiService {
   /**
    * Make an API request with caching.
    * Calls local /aniwatch server-side route (same origin, no CORS needed).
-     * Server handles AnimeKAI provider routing.
-
    */
   private async fetchAction<T>(
     action: string,
@@ -1020,41 +991,21 @@ class AniwatchApiService {
   }
 }
 
-// ============================================================================
-// EXPORT SINGLETON INSTANCE
-// ============================================================================
-
 const aniwatchApi = new AniwatchApiService();
 export default aniwatchApi;
 
-// ============================================================================
-// EXPORT CONVENIENCE FUNCTIONS
-// ============================================================================
-
-/**
- * Search for anime
- */
 export const searchAnime = (title: string, page?: number) => 
   aniwatchApi.searchAnime(title, page);
 
-/**
- * Get episodes for an anime
- */
 export const fetchEpisodes = (animeId: string) => 
   aniwatchApi.getEpisodes(animeId);
 
-/**
- * Get streaming sources (main function for video player)
- */
 export const getStreamingDataForEpisode = (
   animeTitle: string,
   episodeNumber: number,
   category?: 'sub' | 'dub'
 ) => aniwatchApi.getStreamingDataForEpisode(animeTitle, episodeNumber, category);
 
-/**
- * Get streaming sources by episode ID
- */
 export const getStreamingSources = (
   episodeId: string,
   category?: 'sub' | 'dub',
@@ -1063,8 +1014,5 @@ export const getStreamingSources = (
   signal?: AbortSignal
 ) => aniwatchApi.getStreamingSources(episodeId, category, server, bustCache, signal);
 
-/**
- * Get available servers for an episode
- */
 export const getEpisodeServers = (episodeId: string) =>
   aniwatchApi.getEpisodeServers(episodeId);

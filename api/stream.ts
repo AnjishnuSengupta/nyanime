@@ -216,14 +216,16 @@ export default async function handler(
     
     if (isMegacloudCDN) {
       referer = referer || 'https://megacloud.blog/';
-    } else if (hostname.includes('vidcloud') || hostname.includes('vidstreaming')) {
-      referer = referer || 'https://vidcloud.blog/';
     } else if (hostname.includes('hianime') || hostname.includes('aniwatch')) {
       referer = referer || 'https://hianime.to/';
-    } else if (hostname.includes('gogoanime') || hostname.includes('gogocdn')) {
-      referer = referer || 'https://gogoanime.cl/';
-    } else if (hostname.includes('kwik') || hostname.includes('animepahe')) {
-      referer = referer || 'https://animepahe.ru/';
+    } else if (hostname.includes('zokoanime')) {
+      referer = referer || 'https://zokoanime.video/';
+    } else if (hostname.includes('anv.to')) {
+      referer = referer || 'https://anv.to/';
+    } else if (hostname.includes('shonen.to')) {
+      referer = referer || 'https://shonen.to/';
+    } else if (hostname.includes('animeheaven')) {
+      referer = referer || 'https://animeheaven.me/';
     }
     
     // If still no referer, use megacloud.blog as default (most common for anime CDNs)
@@ -435,10 +437,6 @@ export default async function handler(
     }
 
     const contentType = response.headers.get('content-type') || 'application/octet-stream';
-    const pathLower2 = new URL(targetUrl).pathname.toLowerCase();
-    const looksLikeSegment = pathLower2.endsWith('.ts') || pathLower2.endsWith('.m4s') || 
-                             pathLower2.endsWith('.mp4') || pathLower2.endsWith('.html') ||
-                             pathLower2.endsWith('.key') || pathLower2.endsWith('.jpg');
     
     // Set CORS headers for all responses
     res.setHeader('Access-Control-Allow-Origin', '*');

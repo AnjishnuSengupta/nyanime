@@ -1,11 +1,7 @@
 
-// Anime Service — Backend proxy for all browse, search, and recommendation data.
-// All data flows through server.js /api/browse/* routes, which handle:
-//   - Jikan as primary source with SWR caching
-//   - Stale cache serving during outages
-//   - AniList as last-resort fallback
-//
-// The frontend no longer calls api.jikan.moe directly.
+import { getBackendUrl } from '@/lib/apiConfig';
+
+// Backend proxy for browse, search, and recommendation data via /api/browse/*.
 
 export interface JikanAnimeResponse {
   data: JikanAnime[];
@@ -78,11 +74,10 @@ export interface AnimeData {
   airedFrom?: string;     // ISO date string for when the anime started airing
 }
 
-// Backend URL — empty string means same origin (Vite proxy or production build)
-const BACKEND_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? '' : 'https://backend.nyanime.qzz.io');
+const BACKEND_URL = getBackendUrl();
 const YOUTUBE_API_KEY = import.meta.env.VITE_YOUTUBE_API_KEY;
 
-// ── Search re-ranking (client-side, for responsiveness) ──────────────────
+// Client-side search re-ranking
 
 const SEARCH_STOPWORDS = new Set([
   'the', 'a', 'an', 'and', 'of', 'to', 'in', 'on', 'for', 'from', 'at', 'by',
@@ -225,13 +220,11 @@ async function browseFetch<T>(path: string): Promise<T> {
       if (jikanUrl) {
         const jikanRes = await fetch(jikanUrl);
         if (jikanRes.ok) {
-          const jikanData = await jikanRes.json();
-          // Depending on if it's a list or single object, map using formatAnimeData
+          const jikanData = (await jikanRes.json()) as { data: JikanAnime | JikanAnime[] };
           if (Array.isArray(jikanData.data)) {
-             return { data: jikanData.data.map((item: any) => formatAnimeData(item)) } as any;
-          } else {
-             return { data: formatAnimeData(jikanData.data) } as any;
+            return { data: jikanData.data.map(formatAnimeData) } as T;
           }
+          return { data: formatAnimeData(jikanData.data) } as T;
         }
       }
     } catch (fallbackErr) {

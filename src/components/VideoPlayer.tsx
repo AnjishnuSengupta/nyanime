@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/hooks/use-toast';
 import { VideoSource, AniwatchTrack } from '../services/aniwatchApiService';
 import { getProxiedStreamUrlSync, getSameOriginProxiedStreamUrl } from '../services/streamProxyService';
+import { getBackendUrl } from '@/lib/apiConfig';
 import Hls from 'hls.js';
 import { 
   DropdownMenu,
@@ -609,7 +610,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (url && url.startsWith('/')) {
       const isLocal = typeof window !== 'undefined' &&
         (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-      const baseUrl = import.meta.env.VITE_API_URL || ((import.meta.env.DEV || isLocal) ? '' : 'https://backend.nyanime.qzz.io');
+      const baseUrl = getBackendUrl(isLocal);
       url = baseUrl ? `${baseUrl.replace(/\/$/, '')}${url}` : url;
     }
 

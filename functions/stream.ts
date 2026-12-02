@@ -32,22 +32,13 @@ function getRefererForHost(hostname: string, customReferer?: string): string {
     return 'https://megacloud.blog/';
   }
   
-  if (host.includes('vidcloud') || host.includes('vidstreaming')) {
-    return 'https://vidcloud.blog/';
-  }
-  
   if (host.includes('hianime') || host.includes('aniwatch')) {
     return 'https://hianime.to/';
-  }
-  
-  if (host.includes('gogoanime') || host.includes('gogocdn')) {
-    return 'https://gogoanime.cl/';
   }
 
   if (host.includes('zokoanime')) return 'https://zokoanime.video/';
   if (host.includes('anv.to')) return 'https://anv.to/';
   if (host.includes('shonen.to')) return 'https://shonen.to/';
-  if (host.includes('uqload')) return 'https://uqload.vc/';
   if (host.includes('animeheaven')) return 'https://animeheaven.me/';
 
   // Default to megacloud.blog for unknown anime CDNs

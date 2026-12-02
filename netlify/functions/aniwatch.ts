@@ -1,5 +1,29 @@
 import type { Handler, HandlerEvent } from '@netlify/functions';
 
+interface JikanItem {
+  mal_id?: number;
+  title?: string;
+  title_english?: string;
+  images?: { jpg?: { image_url?: string } };
+  type?: string;
+  status?: string;
+  synopsis?: string;
+  episodes?: number;
+  genres?: Array<{ name?: string }>;
+}
+
+interface PlaybackSource {
+  url?: string;
+  quality?: string;
+  isM3U8?: boolean;
+  type?: string;
+}
+
+interface PlaybackPayload {
+  sources?: PlaybackSource[];
+  tracks?: unknown[];
+}
+
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, OPTIONS',
@@ -31,7 +55,7 @@ async function jikanGet(path: string) {
     headers: { Accept: 'application/json', 'User-Agent': 'nyanime/netlify-adapter' },
   });
   if (!res.ok) throw new Error(`Jikan HTTP ${res.status}`);
-  return res.json() as Promise<{ data?: any }>;
+  return res.json() as Promise<{ data?: JikanItem | JikanItem[] }>;
 }
 
 export const handler: Handler = async (event: HandlerEvent) => {
@@ -52,7 +76,7 @@ export const handler: Handler = async (event: HandlerEvent) => {
           latestEpisodeAnimes: [],
           top10Animes: { today: [], week: [], month: [] },
           provider: 'nyanime-orchestrator',
-          providers: ['zokoanime', 'shiro', 'hianime', 'shonen', 'animetvplus', 'animeheaven', 'vidsrc'],
+          providers: ['zokoanime', 'shiro', 'hianime', 'shonen', 'animeheaven', 'vidsrc'],
         }, 30);
 
       case 'search':
@@ -62,7 +86,7 @@ export const handler: Handler = async (event: HandlerEvent) => {
         const page = Number(params.page || '1') || 1;
         const limit = action === 'suggestions' ? 10 : 25;
         const jikan = await jikanGet(`/anime?q=${encodeURIComponent(q)}&page=${page}&limit=${limit}`);
-        const animes = (Array.isArray(jikan.data) ? jikan.data : []).map((item: any) => ({
+        const animes = (Array.isArray(jikan.data) ? jikan.data : []).map((item) => ({
           id: `jikan::${item.mal_id}`,
           name: item.title_english || item.title || '',
           poster: item.images?.jpg?.image_url || '',
@@ -71,7 +95,7 @@ export const handler: Handler = async (event: HandlerEvent) => {
         }));
         if (!animes.length) return fail(404, 'No results found');
         if (action === 'suggestions') {
-          return ok(animes.map(({ id, name, poster }: any) => ({ id, name, poster })), 60);
+          return ok(animes.map(({ id, name, poster }) => ({ id, name, poster })), 60);
         }
         return ok({ currentPage: page, totalPages: 1, hasNextPage: false, provider: 'jikan', animes }, 120);
       }
@@ -83,7 +107,7 @@ export const handler: Handler = async (event: HandlerEvent) => {
         const rawId = idParam.replace(/^jikan::/, '');
         if (!/^\d+$/.test(rawId)) return fail(400, 'Invalid anime ID');
         const jikan = await jikanGet(`/anime/${rawId}`);
-        const item = jikan.data || {};
+        const item = (!Array.isArray(jikan.data) && jikan.data) ? jikan.data : {};
         const count = Math.max(1, Number(item.episodes || 1));
         const episodes = Array.from({ length: count }, (_, idx) => ({
           number: idx + 1,
@@ -98,7 +122,7 @@ export const handler: Handler = async (event: HandlerEvent) => {
           poster: item.images?.jpg?.image_url || '',
           description: item.synopsis || '',
           stats: { type: item.type || 'TV', status: item.status || 'Unknown', episodes: { sub: episodes.length, dub: 0 } },
-          genres: Array.isArray(item.genres) ? item.genres.map((g: any) => g.name) : [],
+          genres: Array.isArray(item.genres) ? item.genres.map((g) => g.name) : [],
           episodes: { sub: episodes, dub: [] },
         }, 300);
       }
@@ -121,10 +145,10 @@ export const handler: Handler = async (event: HandlerEvent) => {
         const [rawId, epPart] = episodeId.split('::');
         const epNum = parseInt(String(epPart || '1').replace(/^ep-/, ''), 10) || 1;
         const category = params.category === 'dub' ? 'dub' : 'sub';
-        const backendBase = (process.env.RENDER_STREAM_PROXY || process.env.BACKEND_API_URL || 'https://nyanime-backend-v2.onrender.com').replace(/\/+$/, '');
+        const backendBase = (process.env.RENDER_STREAM_PROXY || process.env.BACKEND_API_URL || 'https://nyanime-5nwv.onrender.com').replace(/\/+$/, '');
         const playbackRes = await fetch(`${backendBase}/api/anime/${encodeURIComponent(rawId)}/playback?episode=${epNum}&audio=${category}`);
         if (!playbackRes.ok) return fail(502, 'Backend playback orchestrator unavailable');
-        const payload = await playbackRes.json() as { sources?: any[]; tracks?: any[] };
+        const payload = await playbackRes.json() as PlaybackPayload;
         const sources = (payload.sources || []).filter((s) => s.type !== 'torrent');
         if (!sources.length) return fail(404, 'No streaming sources found');
         return ok({

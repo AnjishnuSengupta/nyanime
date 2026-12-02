@@ -8,15 +8,15 @@
 
 <br/>
 
-[![Version](https://img.shields.io/badge/v3.0.0-a855f7?style=flat-square&label=release)](https://github.com/AnjishnuSengupta/nyanime/releases)
-[![Live](https://img.shields.io/badge/nyanime.qzz.io-online-22c55e?style=flat-square&logo=render&logoColor=white)](https://nyanime.qzz.io)
+[![Version](https://img.shields.io/badge/v3.1.0-a855f7?style=flat-square&label=release)](https://github.com/AnjishnuSengupta/nyanime/releases)
+[![Live](https://img.shields.io/badge/www.nyanime.qd.je-online-22c55e?style=flat-square&logo=render&logoColor=white)](https://www.nyanime.qd.je)
 [![License](https://img.shields.io/badge/MIT-3b82f6?style=flat-square&label=license)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/AnjishnuSengupta/nyanime?style=flat-square&color=fbbf24)](https://github.com/AnjishnuSengupta/nyanime/stargazers)
 [![Instagram](https://img.shields.io/badge/anjishnu.prolly-E4405F?style=flat-square&logo=instagram&logoColor=white)](https://www.instagram.com/anjishnu.prolly)
 
 <br/>
 
-<kbd>[🌐 **Live Demo**](https://nyanime.qzz.io)</kbd>&nbsp;&nbsp;
+<kbd>[🌐 **Live Demo**](https://www.nyanime.qd.je)</kbd>&nbsp;&nbsp;
 <kbd>[🖥️ **Terminal Client**](https://github.com/AnjishnuSengupta/ny-cli)</kbd>&nbsp;&nbsp;
 <kbd>[🐛 **Report Bug**](https://github.com/AnjishnuSengupta/nyanime/issues)</kbd>
 
@@ -28,13 +28,18 @@
 
 <br/>
 
-## 🎯 What's New in v3.0.0
+## 🎯 What's New in v3.1.0
 
 <table>
 <tr>
+<td>🌐</td>
+<td><b>Domain Migration to <code>www.nyanime.qd.je</code></b></td>
+<td>Migrated canonical site URLs, SEO metadata, sitemaps, redirects, Cloudflare Pages, and Firebase Auth configuration from <code>nyanime.qzz.io</code> to <b>www.nyanime.qd.je</b> (with 301 redirects preserved on the legacy domain).</td>
+</tr>
+<tr>
 <td>⚡</td>
-<td><b>Multi-Provider Tiered Streaming Engine</b></td>
-<td>Concurrent resolution across <b>6 Tier 1 direct HLS/MP4 providers</b> (ZokoAnime, Shiro, HiAnime, Shonen, AniTVPlus, AnimeHeaven) alongside <b>WebTorrent P2P</b> and <b>Tier 2 embed fallbacks</b> (MegaPlay, VidSrc). Pure Node.js with Cloudflare/Google DNS fallback — no external Python services required.</td>
+<td><b>Streamlined Multi-Provider Streaming Engine</b></td>
+<td>Concurrent resolution across <b>5 Tier 1 direct HLS/MP4 providers</b> (ZokoAnime, Shiro, HiAnime, Shonen, AnimeHeaven) alongside <b>WebTorrent P2P</b> and <b>Tier 2 embed fallbacks</b> (MegaPlay, VidSrc). Removed dead upstream scrapers (AniTVPlus, AnimeTosho search, waifu.pics).</td>
 </tr>
 <tr>
 <td>🔒</td>
@@ -89,7 +94,7 @@
 │   🎬  STREAMING          👤  EXPERIENCE        🔧  TECHNICAL    │
 │   ───────────────        ───────────────       ───────────────  │
 │                                                                 │
-│   ▸ 6 Direct Providers   ▸ User Accounts       ▸ React 18 + TS  │
+│   ▸ 5 Direct Providers   ▸ User Accounts       ▸ React 18 + TS  │
 │   ▸ Torrent P2P          ▸ Watch History       ▸ Vite 7 Build   │
 │   ▸ HLS + MP4 Adaptive   ▸ Favorites List      ▸ Express 5 API  │
 │   ▸ Sub/Dub Toggle       ▸ Cross-Device Sync   ▸ WebTorrent     │
@@ -112,8 +117,8 @@
 
 | Feature | Description |
 |:--------|:------------|
-| **⚡ Tier 1 Direct HLS & MP4** | Concurrent playback from **ZokoAnime**, **Shiro**, **HiAnime**, **Shonen**, **AniTVPlus**, and **AnimeHeaven** through a same-origin HLS/MP4 proxy |
-| **🧲 Torrent P2P Streaming** | WebTorrent streams best-quality AnimeTosho releases directly in the browser |
+| **⚡ Tier 1 Direct HLS & MP4** | Concurrent playback from **ZokoAnime**, **Shiro**, **HiAnime**, **Shonen**, and **AnimeHeaven** through a same-origin HLS/MP4 proxy |
+| **🧲 Torrent P2P Streaming** | WebTorrent streams magnet releases directly in the browser via `/api/torrent-stream` |
 | **📺 Tier 2 Embed Fallbacks** | **MegaPlay** and **VidSrc** (Cinemeta IMDb mapping) provide zero-downtime fallback sources |
 | **📝 Subtitles (Provider + jimaku.cc)** | Native VTT subtitles from providers merged with jimaku.cc tracks by AniList ID — no ffmpeg sidecar needed |
 | **⏭️ Skip Intro/Outro** | Smart buttons appear during intro and outro segments |
@@ -293,9 +298,9 @@ NyAnime uses a **tiered multi-provider streaming orchestrator** (`/api/anime/:an
 
 | Tier | Providers | Protocol | Audio |
 |:----:|:----------|:---------|:------|
-| **Tier 1 (Direct)** | **ZokoAnime**, **Shiro**, **HiAnime**, **Shonen**, **AniTVPlus (UQLoad)** | Direct HLS (`.m3u8`) + VTT Subtitles | Sub & Dub (`zokoanime`, `shiro`, `hianime`), Sub (`shonen`, `animetvplus`) |
+| **Tier 1 (Direct)** | **ZokoAnime**, **Shiro**, **HiAnime**, **Shonen** | Direct HLS (`.m3u8`) + VTT Subtitles | Sub & Dub (`zokoanime`, `shiro`, `hianime`), Sub (`shonen`) |
 | **Tier 1 (Direct MP4)** | **AnimeHeaven** | Direct MP4 (`206` Range streaming) | Sub |
-| **Tier 3 (P2P)** | **AnimeTosho + WebTorrent** | Magnet P2P streaming | Sub & Dub |
+| **Tier 3 (P2P)** | **WebTorrent** | Magnet P2P streaming (`/api/torrent-stream`) | Sub & Dub |
 | **Tier 2 (Embed Fallback)** | **MegaPlay**, **VidSrc** | Browser iframe embed (`megaplay.buzz`, `vidsrc.to`) | Sub & Dub |
 
 ### Request Flow
@@ -309,8 +314,7 @@ User clicks episode
   │  Concurrent Orchestration (Promise.allSettled)               │
   │                                                              │
   │  • Tier 1 Direct Providers → ZokoAnime, Shiro, HiAnime,      │
-  │                              Shonen, AniTVPlus, AnimeHeaven  │
-  │  • AnimeTosho Search       → Top scored WebTorrent magnets   │
+  │                              Shonen, AnimeHeaven             │
   │  • jimaku.cc Subtitles     → Episode .vtt / .srt tracks      │
   │  • Tier 2 Fallback (<2 T1) → VidSrc (via Cinemeta IMDb)      │
   └────┬─────────────────────────────────────────────────────────┘
@@ -348,7 +352,7 @@ User clicks episode
 | **Build Command** | `npm run build` |
 | **Build Output Directory** | `dist` |
 | **Node Version** | Set `NODE_VERSION=22` (or `20.19+`) in Cloudflare Pages environment variables |
-| **Frontend API Target** | Set `VITE_API_URL` to your Render backend URL (e.g. `https://backend.nyanime.qzz.io`) |
+| **Frontend API Target** | Set `VITE_API_URL` to your Render backend URL (e.g. `https://nyanime-5nwv.onrender.com`) |
 | **Edge Stream Proxy** | Optionally set `RENDER_STREAM_PROXY` in Cloudflare Functions to relay CDN traffic via Render |
 
 ### Render (Backend API + Stream & Torrent Engine)
@@ -400,8 +404,11 @@ nyanime/
 │   │   ├── RandomAnimeButton.tsx  # Shuffle/discover button
 │   │   └── ui/                    # shadcn/ui components
 │   ├── 📂 pages/
+│   │   ├── Index.tsx              # Homepage with GitHub Star CTA + browse sections
 │   │   ├── VideoPage.tsx          # Episode page — passes IDs and titles to AnimePlayer
 │   │   └── Notifications.tsx      # Airing countdown notifications
+│   ├── 📂 lib/
+│   │   └── apiConfig.ts           # Backend API URL resolver (VITE_API_URL / Render)
 │   ├── 📂 services/
 │   │   ├── aniwatchApiService.ts  # Shared streaming types & API client
 │   │   ├── commentService.ts      # Firestore comments + replies
@@ -418,7 +425,6 @@ nyanime/
 │   │   ├── shiro.js               # Shiro (anv.to) Tier 1 HLS provider
 │   │   ├── hianime.js             # HiAnime.at Tier 1 HLS provider (ported from ny-cli)
 │   │   ├── shonen.js              # Shonen.to Tier 1 HLS provider
-│   │   ├── animetvplus.js         # AniTVPlus (UQLoad) Tier 1 HLS provider
 │   │   ├── animeheaven.js         # AnimeHeaven Tier 1 MP4 provider
 │   │   └── vidsrc.js              # VidSrc Tier 2 embed provider (ported from ny-cli)
 │   └── 📂 utils/
@@ -475,7 +481,7 @@ git push origin feature/amazing-feature
 
 | | |
 |:-:|:-:|
-| 🌐 **Website** | [nyanime.qzz.io](https://nyanime.qzz.io) |
+| 🌐 **Website** | [www.nyanime.qd.je](https://www.nyanime.qd.je) |
 | 🖥️ **Terminal Client** | [NY-CLI](https://github.com/AnjishnuSengupta/ny-cli) |
 
 </div>
@@ -514,7 +520,6 @@ git push origin feature/amazing-feature
 |:-:|:-:|
 | 🖥️ **Provider Inspiration** | [ny-cli](https://github.com/AnjishnuSengupta/ny-cli) & [Seanime-Providers](https://github.com/Seanime-contributions/Seanime-Providers) |
 | 📝 **Subtitle Source** | [jimaku.cc](https://jimaku.cc) |
-| 🧲 **Torrent Index** | [AnimeTosho](https://animetosho.org) |
 | 🎞️ **Metadata APIs** | [Jikan (MyAnimeList API)](https://jikan.moe) & [AniList GraphQL](https://anilist.co) |
 
 </div>

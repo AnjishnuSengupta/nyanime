@@ -2,25 +2,25 @@
 import AnimeAvatarService from './animeAvatarService';
 
 export interface Character {
-  id: number; // Changed to number type
+  id: number;
   name: string;
   image: string;
   role?: string;
   voiceActor?: {
     name: string;
     image?: string;
-    id?: string; // Added to match the implementation
+    id?: string;
   };
 }
 
 export type CharacterData = Character;
 
 export interface ReviewData {
-  id: number; // Changed to number type
+  id: number;
   user: {
     username: string;
     avatar?: string;
-    id?: string; // Added to match the implementation
+    id?: string;
   };
   rating: number;
   text: string;
@@ -49,7 +49,6 @@ const setCached = <T>(cache: Map<number, CacheEntry<T>>, key: number, data: T) =
   cache.set(key, { expiresAt: Date.now() + CACHE_TTL, data });
 };
 
-// Helper to format character data
 const formatCharacterData = (character: {
   character: {
     mal_id: number;
@@ -75,7 +74,6 @@ const formatCharacterData = (character: {
   };
 };
 
-// Helper to format review data
 const formatReviewData = (review: {
   mal_id: number;
   user: {username: string};
@@ -100,7 +98,6 @@ const formatReviewData = (review: {
   };
 };
 
-// Add delay between API calls to respect rate limits
 const delayRequest = () => new Promise(resolve => setTimeout(resolve, RATE_LIMIT_DELAY));
 
 // Fetch characters for an anime
@@ -181,7 +178,7 @@ const generateFallbackCharacters = (): CharacterData[] => {
     image: AnimeAvatarService.getCharacterAvatar(index + 10),
     role: index % 3 === 0 ? "Main" : "Supporting",
     voiceActor: {
-      id: `va-${index}`, // Added consistent id format
+      id: `va-${index}`,
       name: voiceActors[index],
       image: AnimeAvatarService.getCharacterAvatar(index + 20)
     }
@@ -201,7 +198,7 @@ const generateFallbackReviews = (): ReviewData[] => {
   return reviews.map((text, index) => ({
     id: index + 1,
     user: {
-      id: `user-${index}`, // Added consistent id format
+      id: `user-${index}`,
       username: ["AnimeExpert", "OtakuMaster", "SakuraBlossom", "TokyoDrifter", "MangaReader"][index],
       avatar: AnimeAvatarService.getCharacterAvatar(index + 15)
     },

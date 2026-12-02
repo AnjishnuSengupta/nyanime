@@ -1,16 +1,16 @@
 # NyAnime — Architecture
 
-> Last updated: November 2026 · v3.0.0
+> Last updated: December 2026 · v3.1.0
 
 ## Overview
 
-NyAnime is a self-hosted anime streaming frontend backed by a **tiered multi-provider stream resolver**. The Express backend tries up to 10 independent scraping providers in parallel tiers, returning the first successful stream. The frontend is a React SPA; video playback is routed through a same-origin stream proxy to handle CORS and CDN token validation.
+NyAnime is a self-hosted anime streaming frontend backed by a **tiered multi-provider stream resolver**. The Express backend runs 5 Tier 1 direct providers (`zokoanime`, `shiro`, `hianime`, `shonen`, `animeheaven`) concurrently and falls back to Tier 2 (`vidsrc`, alongside the client-side MegaPlay embed) when needed. The frontend is a React SPA; video playback is routed through a same-origin stream proxy to handle CORS and CDN token validation.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                        USER BROWSER                             │
 │                                                                 │
-│   React SPA ──API──▶  /api/anime/*  /api/stream/sources        │
+│   React SPA ──API──▶  /api/browse/*  /api/anime/:id/playback    │
 │          │             └─ Tiered provider resolution (server)   │
 │   HLS.js ──HLS──▶  /stream?url=...        (same-origin proxy)  │
 │                                                                 │
@@ -20,12 +20,12 @@ NyAnime is a self-hosted anime streaming frontend backed by a **tiered multi-pro
                  ▼                       ▼
 ┌──────────────────────────┐   ┌──────────────────────┐
 │   server.js (Render)     │   │   CDN endpoints       │
-│   ├─ Tier-1 providers    │   │   (HLS video segs)    │
+│   ├─ Tier-1 providers    │   │   (HLS / MP4 segs)    │
 │   │   zokoanime / shiro  │   │                       │
 │   │   hianime / shonen   │──▶│   Proxied via         │
-│   │   animetvplus        │   │   /stream endpoint    │
-│   ├─ Tier-2 providers    │   └──────────────────────┘
-│   │   animeheaven/vidsrc │
+│   │   animeheaven        │   │   /stream endpoint    │
+│   ├─ Tier-2 provider     │   └──────────────────────┘
+│   │   vidsrc             │
 │   ├─ /stream HLS proxy   │
 │   ├─ Firebase Admin SDK  │
 │   └─ ny-cli sync API     │
@@ -39,7 +39,7 @@ NyAnime is a self-hosted anime streaming frontend backed by a **tiered multi-pro
 | Platform | Role | Config |
 |----------|------|--------|
 | **Render** (primary) | Express server: static files + provider API + stream proxy + Firebase Admin | `server.js`, `render.yaml` |
-| **Cloudflare Pages** (recommended alt) | Static frontend + Pages Functions | `functions/aniwatch.ts`, `functions/stream.ts`, `wrangler.toml` |
+| **Cloudflare Pages** (recommended alt) | Static frontend (`www.nyanime.qd.je`) + Pages Functions | `functions/aniwatch.ts`, `functions/stream.ts`, `wrangler.toml` |
 | **Vercel** (alternative) | Static hosting + serverless functions | `api/aniwatch.ts`, `api/stream.ts`, `vercel.json` |
 | **Netlify** (alternative) | Static hosting + serverless functions | `netlify/functions/`, `netlify.toml` |
 | **Vite dev server** | Local development with proxy | `vite.config.ts` proxy rules |
@@ -52,7 +52,7 @@ NyAnime is a self-hosted anime streaming frontend backed by a **tiered multi-pro
 | `VITE_FIREBASE_AUTH_DOMAIN` | Frontend | Firebase auth domain |
 | `VITE_FIREBASE_PROJECT_ID` | Frontend | Firebase project ID |
 | `VITE_FIREBASE_APP_ID` | Frontend | Firebase app ID |
-| `VITE_API_URL` | Frontend (CF/Vercel) | Backend URL (e.g. `https://nyanime.onrender.com`) |
+| `VITE_API_URL` | Frontend (CF/Vercel) | Backend URL (e.g. `https://nyanime-5nwv.onrender.com`) |
 | `VITE_STREAM_PROXY_URL` | Frontend (CF/Vercel) | Same as `VITE_API_URL` |
 | `FIREBASE_SERVICE_ACCOUNT` | Server (`server.js`) | Firebase Admin JSON (stringified) |
 | `JIMAKU_API_TOKEN` | Server | jimaku.cc subtitle API token |
@@ -68,24 +68,24 @@ NyAnime is a self-hosted anime streaming frontend backed by a **tiered multi-pro
 Runs on Render. Responsibilities:
 
 - **Static file serving** — serves the Vite-built `dist/` folder
-- **`/api/anime/*` endpoints** — anime search, info, episodes via Jikan/AniList/AniWatch APIs
-- **`/api/stream/sources`** — calls the tiered provider resolver, returns stream URLs + subtitles
+- **`/api/browse/*` endpoints** — SWR-cached anime categories, search, details, and recommendations via Jikan + AniList fallback
+- **`/api/anime/:anilistId/playback` & `/aniwatch`** — calls the tiered provider resolver, returns ranked stream URLs + subtitles
+- **`/api/anime/:anilistId/episodes`, `/api/subtitles`** — episode metadata & jimaku.cc subtitle tracks
 - **`/stream` proxy** — proxies M3U8 playlists and video segments; rewrites M3U8 so all segment requests also route through the proxy
 - **Firebase Admin** — CLI sync (`/api/cli/sync-watch`, `/api/cli/history`), server-side user data
 - **ny-cli integration** — authentication via Firebase ID token; writes to the same `users/{uid}.history` Firestore field the web app uses
 
 ### 2. Tiered Provider System (`server/providers/`)
 
-The core of stream resolution. `server/providers/index.js` runs providers in concurrent tiers — if Tier 1 providers all fail, Tier 2 runs:
+The core of stream resolution. `server/providers/index.js` runs Tier 1 providers concurrently and falls back to Tier 2 if fewer than 2 Tier 1 streams resolve:
 
 | Provider | File | Type | Notes |
 |----------|------|------|-------|
-| **ZokoAnime** | `zokoanime.js` | Tier 1 HLS | Direct scrape |
-| **Shiro** (anv.to) | `shiro.js` | Tier 1 HLS | Direct scrape |
-| **HiAnime.at** | `hianime.js` | Tier 1 HLS | Ported from ny-cli |
-| **Shonen.to** | `shonen.js` | Tier 1 HLS | Direct scrape |
-| **AniTVPlus** (UQLoad) | `animetvplus.js` | Tier 1 HLS | UQLoad embed resolver |
-| **AnimeHeaven** | `animeheaven.js` | Tier 2 MP4 | Direct MP4 links |
+| **ZokoAnime** | `zokoanime.js` | Tier 1 HLS | Direct scrape (Sub & Dub) |
+| **Shiro** (anv.to) | `shiro.js` | Tier 1 HLS | Direct scrape (Sub & Dub) |
+| **HiAnime.at** | `hianime.js` | Tier 1 HLS | Ported from ny-cli (Sub & Dub) |
+| **Shonen.to** | `shonen.js` | Tier 1 HLS | Direct scrape (Sub) |
+| **AnimeHeaven** | `animeheaven.js` | Tier 1 MP4 | Direct MP4 links (Sub) |
 | **VidSrc** | `vidsrc.js` | Tier 2 Embed | iframe embed, ported from ny-cli |
 
 Supporting modules:
@@ -132,7 +132,7 @@ CDN resilience:
 | `animeService.ts` | Jikan API wrapper for anime metadata |
 | `animeDataService.ts` | Supplementary Firestore read operations |
 | `streamProxyService.ts` | Builds same-origin `/stream?url=...&h=...` proxy URLs |
-| `animeAvatarService.ts` | MAL character image URL cache for review/comment avatars |
+| `animeAvatarService.ts` | Anime avatar helper (`nekos.life` API + local preset fallback) |
 | `characterService.ts` | Anime character data via Jikan |
 
 ### 6. AnimePlayer (`src/components/AnimePlayer.tsx`)
@@ -152,7 +152,7 @@ HLS.js player with multi-phase error recovery:
 | **1 — Delayed retry** | On `manifestLoadError`, waits 5s then 10s, calls `startLoad()` (CDN rate limits are time-based) |
 | **2 — Direct CDN** | Bypasses proxy, tries raw CDN URL (usually fails CORS, worth attempting) |
 | **3 — Source re-fetch** | Calls `onSourcesFailed()` → AnimePlayer re-extracts with fresh CDN tokens |
-| **4 — Embed fallback** | Renders MegaCloud embed iframe as last resort |
+| **4 — Embed fallback** | Renders MegaPlay / VidSrc embed iframe as last resort |
 
 Additional features: skip intro/outro buttons, subtitle rendering + language selection, episode navigation, resume playback, `fragParsingError` early exit.
 
@@ -213,11 +213,11 @@ Rapidly clicking episodes was causing API failures (stale responses, concurrent 
 ```
 User clicks episode
   → VideoPage renders AnimePlayer with animeId + episodeId
-  → AnimePlayer → GET /api/stream/sources?animeId=...&ep=...
+  → AnimePlayer → GET /api/anime/:anilistId/playback?episode=...&audio=...
   → server.js → server/providers/index.js (tiered resolver)
-      Tier 1: zokoanime / shiro / hianime / shonen / animetvplus (concurrent)
-      Tier 2 (if Tier 1 fails): animeheaven / vidsrc
-  → Returns {url, headers, subtitles}
+      Tier 1: zokoanime / shiro / hianime / shonen / animeheaven (concurrent)
+      Tier 2 (if <2 Tier 1 streams): vidsrc
+  → Returns {sources, tracks}
   → VideoPlayer builds proxy URL: /stream?url=<m3u8>&h=<base64_headers>
   → HLS.js loads proxied M3U8, segments also proxied
   → Video plays
@@ -285,7 +285,6 @@ nyanime/
 │   │   ├── shiro.js             # Tier 1 HLS provider (anv.to)
 │   │   ├── hianime.js           # Tier 1 HLS provider (ported from ny-cli)
 │   │   ├── shonen.js            # Tier 1 HLS provider
-│   │   ├── animetvplus.js       # Tier 1 HLS provider (UQLoad)
 │   │   ├── animeheaven.js       # Tier 2 MP4 provider
 │   │   └── vidsrc.js            # Tier 2 embed provider (ported from ny-cli)
 │   └── utils/
@@ -337,6 +336,7 @@ nyanime/
 │   │   ├── use-mobile.tsx          # Viewport breakpoint hook
 │   │   └── use-toast.ts            # Toast notification hook
 │   ├── lib/
+│   │   ├── apiConfig.ts            # Shared backend URL resolver (VITE_API_URL / Render default)
 │   │   ├── seo.tsx                 # SEO meta tag helpers (react-helmet-async)
 │   │   └── utils.ts                # Tailwind cn() utility
 │   └── config/

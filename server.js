@@ -44,10 +44,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// ═══════════════════════════════════════════════════════════════════════════
-// DNS & IPv4/IPv6 — Ported from ny-cli for reliable CDN connectivity
-// Uses public DNS (Cloudflare + Google), detects IPv6, implements Happy Eyeballs
-// ═══════════════════════════════════════════════════════════════════════════
+/* DNS & IPv4/IPv6 (Cloudflare + Google public DNS, Happy Eyeballs) */
 
 const DNS_V4 = ['1.1.1.1', '8.8.8.8', '1.0.0.1', '8.8.4.4'];
 const DNS_V6 = ['2606:4700:4700::1111', '2001:4860:4860::8888', '2606:4700:4700::1001', '2001:4860:4860::8844'];
@@ -229,22 +226,13 @@ function getRefererForHost(hostname, customReferer) {
     return 'https://megacloud.blog/';
   }
   
-  if (host.includes('vidcloud') || host.includes('vidstreaming')) {
-    return 'https://vidcloud.blog/';
-  }
-  
   if (host.includes('hianime') || host.includes('aniwatch')) {
     return 'https://hianime.to/';
-  }
-  
-  if (host.includes('gogoanime') || host.includes('gogocdn')) {
-    return 'https://gogoanime.cl/';
   }
 
   if (host.includes('zokoanime')) return 'https://zokoanime.video/';
   if (host.includes('anv.to')) return 'https://anv.to/';
   if (host.includes('shonen.to')) return 'https://shonen.to/';
-  if (host.includes('uqload')) return 'https://uqload.vc/';
   if (host.includes('animeheaven')) return 'https://animeheaven.me/';
 
   return 'https://megacloud.blog/';
@@ -440,11 +428,7 @@ app.get('/health', (req, res) => {
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════════
-// BROWSE API — Backend proxy for Jikan with SWR caching + AniList fallback
-// All homepage categories, search, and recommendations are served from here.
-// The frontend no longer calls api.jikan.moe directly for any browse data.
-// ═══════════════════════════════════════════════════════════════════════════
+/* Browse API: Jikan proxy with SWR caching and AniList fallback */
 
 /**
  * Stale-While-Revalidate (SWR) Cache
@@ -1011,9 +995,7 @@ async function warmBrowseCache() {
   console.log('[browse] Cache warm-up complete.');
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-
-// Episode metadata cache — MAL→AniList mapping and episode list
+/* Episode metadata cache */
 const episodeCache = new Map();
 const EPISODE_CACHE_TTL = 5 * 60 * 1000;
 const MAPPING_CACHE_TTL = 30 * 60 * 1000;
@@ -1424,9 +1406,7 @@ app.get('/api/anime/next-episode-batch', async (req, res) => {
 });
 
 
-// ============================================================================
-// PLAYBACK ORCHESTRATOR — Unifies Tier 1 HLS/MP4, Torrents, Embeds & Subtitles
-// ============================================================================
+/* Playback orchestrator */
 
 app.get('/api/anime/:anilistId/playback', async (req, res) => {
   const { anilistId } = req.params;
@@ -1454,17 +1434,10 @@ app.get('/api/anime/:anilistId/playback', async (req, res) => {
     });
 
     const subTargetId = meta.anilistId || anilistId;
-    const [subRes, torrentRes, providerRes] = await Promise.allSettled([
+    const [subRes, providerRes] = await Promise.allSettled([
       safeEpisodeParam
         ? fetch(`${baseUrl}/api/subtitles?anilistId=${encodeURIComponent(subTargetId)}&episode=${encodeURIComponent(safeEpisodeParam)}`)
         : Promise.resolve(new Response(JSON.stringify({ tracks: [] }), { status: 200 })),
-      (titleEn || titleRo || meta.titles.english || meta.titles.romaji) ? fetch(`${baseUrl}/api/torrent-search?${new URLSearchParams({
-        title: titleEn || meta.titles.english || titleRo || meta.titles.romaji || '',
-        romaji: titleRo || meta.titles.romaji || titleEn || meta.titles.english || '',
-        episode: episode || '',
-        dub: String(audioType === 'dub'),
-        isMovie: String(Boolean(meta.isMovie || isMovie === 'true'))
-      })}`) : Promise.reject('No title provided'),
       resolveAllProviders({
         ...meta,
         episodeNumber: epNum,
@@ -1477,81 +1450,12 @@ app.get('/api/anime/:anilistId/playback', async (req, res) => {
       subtitleTracks = await subRes.value.json();
     }
 
-    const sources = [];
+    const sources = (providerRes.status === 'fulfilled' && Array.isArray(providerRes.value))
+      ? providerRes.value
+      : [];
 
-    if (torrentRes.status === 'fulfilled' && torrentRes.value.ok) {
-      const tData = await torrentRes.value.json();
-      let results = [];
-      if (Array.isArray(tData)) {
-        results = tData;
-      } else if (tData && tData.results && Array.isArray(tData.results)) {
-        results = tData.results;
-      } else if (tData && (tData.magnetLink || tData.magnetUrl || tData.link)) {
-        results = [tData];
-      }
-
-      // Take top 5 torrent results to avoid cluttering, but keep low seeders
-      const topTorrents = results.slice(0, 5);
-      
-      for (const t of topTorrents) {
-        const magnet = t.magnetLink || t.magnetUrl || t.link;
-        if (!magnet) continue;
-
-        const seeders = t.seeders || 0;
-        // Base score off seeders
-        let score = Math.min(seeders * 5, 60); 
-
-        const torrentName = (t.name || t.title || '').toLowerCase();
-        
-        // Match strictness
-        const cmpEn = titleEn || meta.titles.english;
-        const cmpRo = titleRo || meta.titles.romaji;
-        if (cmpEn && torrentName.includes(cmpEn.toLowerCase())) score += 15;
-        else if (cmpRo && torrentName.includes(cmpRo.toLowerCase())) score += 15;
-        
-        // Preferred groups bonus
-        const PREFERRED_GROUPS = ['subsplease', 'erai-raws', 'judas', 'ember', 'horriblesubs'];
-        if (PREFERRED_GROUPS.some(g => torrentName.includes(g))) score += 10;
-        
-        // Resolution bonus
-        if (torrentName.includes('1080p')) score += 10;
-        else if (torrentName.includes('720p')) score += 5;
-
-        // Hard episode filter — reject torrents that contain a DIFFERENT episode number
-        const epFormatted = String(epNum).padStart(2, '0');
-        const epFormatted3 = String(epNum).padStart(3, '0');
-
-        const epPatternInName = torrentName.match(/[-\s_](\d{2,3})[\s_\[.(]/g);
-        if (epPatternInName) {
-          const hasCorrectEp = epPatternInName.some(m => {
-            const num = m.replace(/[^0-9]/g, '');
-            return num === epFormatted || num === epFormatted3 || num === String(epNum);
-          });
-          if (!hasCorrectEp) {
-            console.info(`[playback-orchestrator] Torrent rejected (wrong episode): ${t.name || t.title}`);
-            continue;
-          }
-        }
-
-        console.info(`[playback-orchestrator] Torrent: seeders=${seeders} score=${score} name="${t.name || t.title}" visible=true`);
-
-        sources.push({
-          url: `/api/torrent-stream?magnet=${encodeURIComponent(magnet)}`,
-          quality: `Torrent (${seeders} seeders, ${t.quality || t.size || 'Auto'})`,
-          type: 'torrent',
-          magnetUrl: magnet,
-          score: score
-        });
-      }
-    }
-
-    if (providerRes.status === 'fulfilled' && Array.isArray(providerRes.value) && providerRes.value.length > 0) {
-      sources.push(...providerRes.value);
-    }
-
-    const directApiSources = sources.filter(s => s.type !== 'torrent' && s.type !== 'embed');
+    const directApiSources = sources.filter(s => s.type !== 'embed');
     const embedApiSources = sources.filter(s => s.type === 'embed');
-    const torrentSources = sources.filter(s => s.type === 'torrent');
 
     // Deduplicate direct API sources by providerName (keep highest score)
     const uniqueDirectSources = [];
@@ -1567,22 +1471,15 @@ app.get('/api/anime/:anilistId/playback', async (req, res) => {
     // Rank direct API sources by score first (HLS > MP4), then latency (fastest first)
     uniqueDirectSources.sort((a, b) => ((b.score || 0) - (a.score || 0)) || ((a.latency || 99999) - (b.latency || 99999)));
 
-    // Assign anonymous Server X names across API + embed sources
-    const orderedApiAndEmbed = [...uniqueDirectSources, ...embedApiSources];
-    orderedApiAndEmbed.forEach((src, idx) => {
+    const orderedSources = [...uniqueDirectSources, ...embedApiSources];
+    orderedSources.forEach((src, idx) => {
       src.quality = `Server ${idx + 1}`;
     });
 
-    sources.length = 0;
-    sources.push(...uniqueDirectSources, ...torrentSources, ...embedApiSources);
-
-    console.info(`[playback-orchestrator] primary=${sources[0]?.type || 'none'} secondary=${sources[1]?.type || 'none'} totalSources=${sources.length}`);
-
-    // Merge jimaku subtitles into the response at root level
-    // (tracks are sourced exclusively from jimaku.cc via /api/subtitles)
+    console.info(`[playback-orchestrator] primary=${orderedSources[0]?.type || 'none'} secondary=${orderedSources[1]?.type || 'none'} totalSources=${orderedSources.length}`);
 
     return res.json({
-      sources,
+      sources: orderedSources,
       tracks: subtitleTracks
     });
 
@@ -1592,9 +1489,7 @@ app.get('/api/anime/:anilistId/playback', async (req, res) => {
   }
 });
 
-// ============================================================================
-// ANIWATCH COMPATIBILITY API — Powered by Jikan + Active Tiered Providers
-// ============================================================================
+/* Aniwatch compatibility API */
 
 app.get('/aniwatch', async (req, res) => {
   try {
@@ -1615,7 +1510,7 @@ app.get('/aniwatch', async (req, res) => {
           latestEpisodeAnimes: [],
           top10Animes: { today: [], week: [], month: [] },
           provider: 'nyanime-orchestrator',
-          providers: ['zokoanime', 'shiro', 'hianime', 'shonen', 'animetvplus', 'animeheaven', 'vidsrc'],
+          providers: ['zokoanime', 'shiro', 'hianime', 'shonen', 'animeheaven', 'vidsrc'],
         },
       });
     }
@@ -2148,10 +2043,7 @@ app.get('/stream', async (req, res) => {
   }
 });
 
-// ============================================================================
-// CLI SYNC API - Synchronize watch history from ny-cli terminal client
-// Uses the SAME history field as the website for unified Continue Watching
-// ============================================================================
+/* CLI sync API */
 
 // Initialize Firebase Admin SDK (only once)
 let firebaseAdminInitialized = false;
@@ -2186,17 +2078,6 @@ const getDb = () => {
   }
   return admin.firestore();
 };
-
-// Fetch anime info using Jikan API
-async function getAnimeInfo(animeSlug) {
-  try {
-    // Since we only have the slug, we'd need to search for the title first.
-    // This is complex, so we rely on the client providing malId for CLI sync.
-    return null;
-  } catch (error) {
-    return null;
-  }
-}
 
 /**
  * Sync watch progress from ny-cli
@@ -2245,15 +2126,8 @@ app.post('/api/cli/sync-watch', async (req, res) => {
     
     console.log(`[cli-sync] Syncing for user ${firebaseUid}: ${animeTitle.trim()} (${animeSlug.trim()}), ep=${episodeNum}`);
     
-    // Get malId - either from request or fetch from API
     let malId = parseInt(providedMalId, 10) || 0;
     if (!Number.isSafeInteger(malId) || malId < 0) malId = 0;
-    if (!malId) {
-      const animeInfo = await getAnimeInfo(animeSlug.trim());
-      if (animeInfo) {
-        malId = animeInfo.malId;
-      }
-    }
     
     const db = getDb();
     const userRef = db.collection('users').doc(firebaseUid);
@@ -2312,9 +2186,7 @@ app.post('/api/cli/sync-watch', async (req, res) => {
   }
 });
 
-// ═══════════════════════════════════════════════════════════════════════════
-// SERVER-SIDE TORRENT STREAMING (WebTorrent over native TCP)
-// ═══════════════════════════════════════════════════════════════════════════
+/* Server-side torrent streaming (WebTorrent over native TCP) */
 
 // Normalize magnet link to infohash for consistent lookups
 function getInfoHash(magnet) {
@@ -3117,206 +2989,6 @@ app.get('/api/subtitles', async (req, res) => {
   }
 });
 
-
-/**
- * /api/torrent-search — Server-side AnimeTosho search with streaming-optimised scorer.
- * Called by the frontend before hitting /torrent-stream.
- * Query params: title (english), romaji, episode, dub (bool), isMovie (bool)
- */
-app.get('/api/torrent-search', async (req, res) => {
-  const { title, romaji, episode, dub, isMovie } = req.query;
-  if (!title && !romaji) return res.status(400).json({ error: 'Missing title or romaji param' });
-
-  const parsedEp = parseInt(episode || '1', 10);
-  const epNum = (Number.isInteger(parsedEp) && parsedEp > 0) ? parsedEp : 1;
-  const isDub = dub === 'true';
-  const isMovieMode = isMovie === 'true';
-  const ep2 = epNum.toString().padStart(2, '0');
-  const ep3 = epNum.toString().padStart(3, '0');
-
-  const cleanTitle = (t) => t
-    .replace(/[.:\-!]/g, ' ')
-    .replace(/\s(TV|Season|S\d+)\s?/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  const getBaseTitle = (t) => {
-    if (!t) return '';
-    const words = t.split(' ');
-    if (words.length > 4) {
-      return words.slice(0, 4).join(' ');
-    }
-    return t;
-  };
-
-  const cleanTitle1 = cleanTitle(title || '');
-  const cleanTitle2 = cleanTitle(romaji || '');
-  const baseTitle1 = getBaseTitle(cleanTitle1);
-  const baseTitle2 = getBaseTitle(cleanTitle2);
-
-  const titles = [cleanTitle1, cleanTitle2, baseTitle1, baseTitle2]
-    .filter((t, i, a) => t && a.indexOf(t) === i);
-
-  const queries = [];
-  for (const t of titles) {
-    if (isMovieMode) {
-      queries.push(`${t} 1080p`);
-      queries.push(`${t}`);
-    } else if (isDub) {
-      queries.push(`${t} ${ep3} 1080p dub`);
-      queries.push(`${t} ${ep2} 1080p dub`);
-      queries.push(`${t} ${epNum} dub`);
-      queries.push(`${t} dub`);
-      queries.push(`${t}`);
-    } else {
-      queries.push(`[SubsPlease] ${t} - ${ep3} (1080p)`);
-      queries.push(`[Erai-raws] ${t} - ${ep3} [1080p]`);
-      queries.push(`${t} ${ep3} 1080p`);
-      queries.push(`${t} ${ep2} 1080p`);
-      queries.push(`${t} ${ep3}`);
-      queries.push(`${t} ${ep2}`);
-      queries.push(`${t} batch`);
-      queries.push(`${t} complete`);
-      queries.push(`${t}`);
-    }
-  }
-
-  const PREFERRED_GROUPS = ['subsplease', 'erai-raws', 'judas', 'ember', 'small-subs', 'horriblesubs'];
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 20_000);
-
-  try {
-    // Run all searches in parallel for maximum speed
-    const fetchPromises = queries.map(async (query) => {
-      const url = `https://feed.animetosho.org/json?q=${encodeURIComponent(query)}`;
-      try {
-        const r = await fetch(url, { signal: controller.signal });
-        if (!r.ok) return [];
-        const json = await r.json();
-        return Array.isArray(json) ? json : [];
-      } catch (e) {
-        return [];
-      }
-    });
-
-    const resultsArray = await Promise.all(fetchPromises);
-    const rawResults = resultsArray.flat().filter(Boolean);
-
-    if (rawResults.length === 0) {
-      clearTimeout(timeoutId);
-      return res.json({ results: [] });
-    }
-
-    // Deduplicate raw results by infohash to keep unique releases
-    const dedupedRaw = [];
-    const seenHashesRaw = new Set();
-    for (const d of rawResults) {
-      const match = d.magnet_uri ? d.magnet_uri.match(/btih:([a-zA-Z0-9]+)/i) : null;
-      const hash = match ? match[1].toLowerCase() : d.title;
-      if (!seenHashesRaw.has(hash)) {
-        seenHashesRaw.add(hash);
-        dedupedRaw.push(d);
-      }
-    }
-
-    const filtered = dedupedRaw.filter(d => {
-      const t = (d.title || '').toLowerCase();
-      if (!isMovieMode) {
-        const isBatch = t.includes('batch') || t.includes('complete') || t.includes('season') || /\bs\d+\b/.test(t) || t.includes('pack') || /(\d{1,3})\s*[-–~]\s*(\d{1,3})/.test(t);
-        if (isBatch) {
-          // Verify episode range if present
-          const rangeMatch = t.match(/(\d{1,3})\s*[-–~]\s*(\d{1,3})/);
-          if (rangeMatch) {
-            const start = parseInt(rangeMatch[1], 10);
-            const end = parseInt(rangeMatch[2], 10);
-            if (epNum < start || epNum > end) return false;
-          }
-        } else {
-          // Single episode matching
-          const epPat = new RegExp(`(\\D|^)(0*${epNum})(\\D|$)`);
-          if (!epPat.test(t)) return false;
-        }
-
-        // Match English or Romaji title prefix
-        const stripped = (d.title || '')
-          .replace(/^\[.*?\]\s*/g, '')
-          .replace(/^\(.*?\)[_\s]*/g, '')
-          .replace(/_/g, ' ').trim();
-        const norm = s => s.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
-        const enN = norm(title || '');
-        const roN = norm(romaji || '');
-        if (!((enN && norm(stripped).startsWith(enN)) || (roN && norm(stripped).startsWith(roN)))) return false;
-      } else {
-        if (t.includes('sample') || t.includes('trailer')) return false;
-      }
-      return true;
-    });
-
-    if (filtered.length === 0) {
-      clearTimeout(timeoutId);
-      return res.json({ results: [] });
-    }
-
-    const scored = filtered.map(d => {
-      const sizeMb = (d.total_size || 0) / (1024 * 1024);
-      const seeders = d.seeders || 0;
-      const tl = (d.title || '').toLowerCase();
-      
-      // Hard reject HEVC/x265 (unplayable in web browser native stream without external players)
-      if (tl.includes('hevc') || tl.includes('x265') || tl.includes('h265')) return { ...d, _score: -999, _sizeMb: sizeMb };
-
-      const seederScore = seeders > 0 ? Math.min(60, Math.log2(seeders + 1) * 10) : 0;
-      
-      let sizeScore = 0;
-      const isBatch = tl.includes('batch') || tl.includes('complete') || tl.includes('season') || /\bs\d+\b/.test(tl) || tl.includes('pack');
-      
-      if (isBatch) {
-        sizeScore = -15; // Minor penalty for large batches
-      } else if (sizeMb > 3072) {
-        sizeScore = -30; // Large single ep penalty
-      } else if (sizeMb > 0) {
-        if (sizeMb <= 500) sizeScore = 40;
-        else if (sizeMb <= 800) sizeScore = 40 - ((sizeMb - 500) / 300) * 30;
-        else sizeScore = Math.max(0, 10 - ((sizeMb - 800) / 600) * 10);
-      }
-
-      const groupBonus = PREFERRED_GROUPS.some(g => tl.includes(g)) ? 15 : 0;
-      const penalty = seeders === 0 ? -50 : 0; // Heavy penalty for 0 seeders
-      
-      return { ...d, _score: seederScore + sizeScore + groupBonus + penalty, _sizeMb: sizeMb };
-    }).filter(d => d._score > -999);
-
-    if (scored.length === 0) {
-      clearTimeout(timeoutId);
-      return res.json({ results: [] });
-    }
-
-    scored.sort((a, b) => b._score - a._score);
-
-    const uniqueScored = scored; // Already deduped by infohash above
-    const best = uniqueScored[0];
-    clearTimeout(timeoutId);
-    console.log(`[torrent-search] Best: "${best.title}" | ${best._sizeMb.toFixed(0)} MB | ${best.seeders || 0} seeders | score: ${best._score.toFixed(1)}`);
-    
-    const results = uniqueScored.slice(0, 3).map(t => ({
-      magnetLink: t.magnet_uri,
-      torrentUrl: t.torrent_url,
-      title: t.title,
-      seeders: t.seeders || 0,
-      sizeMb: Math.round(t._sizeMb),
-      fileName: t.torrent_name || t.title,
-    }));
-
-    return res.json({
-      ...results[0],
-      results
-    });
-  } catch (err) {
-    clearTimeout(timeoutId);
-    console.error('[torrent-search] API search failed:', err.message);
-    return res.status(500).json({ error: 'Search failed' });
-  }
-});
 
 // Health Check Endpoint
 app.get('/api/health', (req, res) => {

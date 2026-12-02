@@ -149,10 +149,11 @@ function getRefererForHost(hostname: string, customReferer?: string): string {
   if (customReferer) return customReferer;
   const host = hostname.toLowerCase();
   if (MEGACLOUD_DOMAINS.some(d => host.includes(d))) return 'https://megacloud.blog/';
-  if (host.includes('vidcloud') || host.includes('vidstreaming')) return 'https://vidcloud.blog/';
   if (host.includes('hianime') || host.includes('aniwatch')) return 'https://hianime.to/';
-  if (host.includes('gogoanime') || host.includes('gogocdn')) return 'https://gogoanime.cl/';
-  if (host.includes('kwik') || host.includes('animepahe')) return 'https://animepahe.ru/';
+  if (host.includes('zokoanime')) return 'https://zokoanime.video/';
+  if (host.includes('anv.to')) return 'https://anv.to/';
+  if (host.includes('shonen.to')) return 'https://shonen.to/';
+  if (host.includes('animeheaven')) return 'https://animeheaven.me/';
   return 'https://megacloud.blog/';
 }
 

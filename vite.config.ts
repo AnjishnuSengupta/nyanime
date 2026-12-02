@@ -48,8 +48,8 @@ export default defineConfig(({ mode }) => ({
       'localhost',
       '127.0.0.1',
       '.onrender.com',
-      '.nyanime.qzz.io',
-      'nyanime.qzz.io',
+      '.nyanime.qd.je',
+      'nyanime.qd.je',
       '.pages.dev',
       '.workers.dev'
     ],
@@ -95,12 +95,6 @@ export default defineConfig(({ mode }) => ({
             '@radix-ui/react-select',
             '@radix-ui/react-scroll-area',
           ],
-          'vendor-forms': [
-            'react-hook-form',
-            '@hookform/resolvers',
-            'zod',
-          ],
-          'vendor-charts': ['recharts'],
           'vendor-query': ['@tanstack/react-query'],
           'vendor-utils': [
             'axios',

@@ -1,3 +1,5 @@
+import { getBackendUrl } from '@/lib/apiConfig';
+
 /**
  * Stream Proxy Service
  * Handles HLS/M3U8 stream proxying with multiple fallback strategies
@@ -62,7 +64,7 @@ function toSameOriginProxyUrl(streamUrl: string, headers?: Record<string, string
   const headersB64 = toHeadersParam(headers);
   const isLocalHost = typeof window !== 'undefined' &&
     (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-  const baseUrl = import.meta.env.VITE_API_URL || ((import.meta.env.DEV || isLocalHost) ? '' : 'https://backend.nyanime.qzz.io');
+  const baseUrl = getBackendUrl(isLocalHost);
   const normalizedBase = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
   return `${normalizedBase}/stream?url=${encodeURIComponent(streamUrl)}${headersB64 ? `&h=${headersB64}` : ''}`;
 }

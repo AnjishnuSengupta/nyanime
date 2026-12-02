@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 const API_BASE_URL = 'https://api.jikan.moe/v4';
-const BASE_URL = 'https://nyanime.qzz.io';
+const BASE_URL = 'https://www.nyanime.qd.je';
 const MAX_LIMIT = 25;
 
 interface JikanAnime {
@@ -91,49 +91,49 @@ function generateSitemapXML(anime: JikanAnime[]): string {
 
   <!-- Browse/Category Pages -->
   <url>
-    <loc>${BASE_URL}/list</loc>
+    <loc>${BASE_URL}/anime</loc>
     <lastmod>${today}</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.9</priority>
   </url>
 
   <url>
-    <loc>${BASE_URL}/list?category=trending</loc>
+    <loc>${BASE_URL}/anime?category=trending</loc>
     <lastmod>${today}</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.9</priority>
   </url>
 
   <url>
-    <loc>${BASE_URL}/list?category=popular</loc>
+    <loc>${BASE_URL}/anime?category=popular</loc>
     <lastmod>${today}</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.9</priority>
   </url>
 
   <url>
-    <loc>${BASE_URL}/list?category=seasonal</loc>
+    <loc>${BASE_URL}/anime?category=seasonal</loc>
     <lastmod>${today}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
   </url>
 
   <url>
-    <loc>${BASE_URL}/list?category=new</loc>
+    <loc>${BASE_URL}/anime?category=new</loc>
     <lastmod>${today}</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
   </url>
 
   <url>
-    <loc>${BASE_URL}/list?category=hot</loc>
+    <loc>${BASE_URL}/anime?category=hot</loc>
     <lastmod>${today}</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
   </url>
 
   <url>
-    <loc>${BASE_URL}/list?category=top</loc>
+    <loc>${BASE_URL}/anime?category=top</loc>
     <lastmod>${today}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>

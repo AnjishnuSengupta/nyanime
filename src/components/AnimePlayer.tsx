@@ -263,7 +263,7 @@ export const AnimePlayer: React.FC<AnimePlayerProps> = ({
             <p className="text-sm text-gray-300">
               Loading streaming sources&hellip;
             </p>
-            <p className="text-xs text-gray-300 mt-1">Searching torrents and MegaPlay&hellip;</p>
+            <p className="text-xs text-gray-300 mt-1">Resolving streaming sources&hellip;</p>
 
           </div>
         </div>

@@ -1,15 +1,4 @@
-// Anime Avatar Service - generates URLs for anime character avatars
-// This replaces the pravatar.cc service with anime-specific avatar sources
-
 export class AnimeAvatarService {
-  // Popular anime avatar services that provide anime character images
-  private static readonly ANIME_AVATAR_APIS = [
-    'https://api.waifu.pics/sfw/waifu', // Waifu API - returns random anime girl images
-    'https://nekos.life/api/v2/img/neko', // Nekos Life - anime cat girls
-    'https://api.jikan.moe/v4/random/characters' // MyAnimeList API - random anime characters
-  ];
-
-  // Curated list of anime character images (using reliable anime image sources)
   private static readonly CURATED_ANIME_AVATARS = [
     // Popular anime characters from Imgur (reliable hosting)
     'https://cdn.myanimelist.net/images/characters/9/310307.jpg', // Naruto
@@ -114,24 +103,18 @@ export class AnimeAvatarService {
     return this.getRandomAvatar(Date.now());
   }
 
-  /**
-   * Fetch anime avatar from external API (with fallback)
-   * @returns Promise resolving to anime avatar URL
-   */
   static async fetchAnimeAvatarFromAPI(): Promise<string> {
     try {
-      // Try to get from waifu.pics API
-      const response = await fetch('https://api.waifu.pics/sfw/waifu');
+      const response = await fetch('https://nekos.life/api/v2/img/neko');
       const data = await response.json();
-      
+
       if (data.url) {
         return data.url;
       }
     } catch {
-      // Fallback to curated list
+      // Fall back to curated local list
     }
-    
-    // Fallback to curated list
+
     return this.getRandomAvatar();
   }
 }

@@ -9,12 +9,11 @@ import * as hianime from './hianime.js';
 import * as zokoanime from './zokoanime.js';
 import * as shiro from './shiro.js';
 import * as shonen from './shonen.js';
-import * as animetvplus from './animetvplus.js';
 import * as animeheaven from './animeheaven.js';
 import * as vidsrc from './vidsrc.js';
 import { providerFetch, DEFAULT_UA } from './http.js';
 
-export const TIER1_PROVIDERS = [zokoanime, shiro, hianime, shonen, animetvplus, animeheaven];
+export const TIER1_PROVIDERS = [zokoanime, shiro, hianime, shonen, animeheaven];
 export const TIER2_PROVIDERS = [vidsrc];
 
 const ANILIST_META_CACHE = new Map();

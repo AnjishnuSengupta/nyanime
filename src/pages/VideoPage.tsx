@@ -21,6 +21,12 @@ interface EpisodeData {
   isFiller: boolean;
 }
 
+type AnimeWithRuntimeFields = {
+  nextAiringEpisode?: { episode: number };
+  format?: string;
+  title?: string | { english?: string; romaji?: string };
+};
+
 const VideoPage = () => {
   const { id } = useParams<{ id: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -85,7 +91,7 @@ const VideoPage = () => {
         
         if (isMounted) {
           // Fallback to nextAiringEpisode or total episodes if Aniflix fails
-          const nextAiring = (anime as Record<string, any>).nextAiringEpisode as { episode: number } | undefined;
+          const nextAiring = (anime as AnimeWithRuntimeFields).nextAiringEpisode;
           const count = nextAiring ? nextAiring.episode - 1 : (anime.episodes || 12);
           const generatedEpisodes = Array.from({ length: Math.max(1, count) }).map((_, i) => ({
             id: `ep-${i + 1}`,
@@ -151,15 +157,18 @@ const VideoPage = () => {
   if (isAnimeLoading) return null;
   if (animeError || !anime) return null;
 
+  const runtimeAnime = anime as AnimeWithRuntimeFields;
+  const titleObj = typeof runtimeAnime.title === 'object' ? runtimeAnime.title : undefined;
+
   const titleEn =
     anime.title_english ??
-    (anime as Record<string, any>).title?.english ??
+    titleObj?.english ??
     (typeof anime.title === 'string' ? anime.title : '') ??
     '';
 
   const titleRo =
     (typeof anime.title === 'string' ? anime.title : '') ??
-    (anime as Record<string, any>).title?.romaji ??
+    titleObj?.romaji ??
     titleEn;
 
   const handleEpisodeSelect = (episodeNumber: number) => {
@@ -542,7 +551,7 @@ const VideoPage = () => {
                     {anime.title_english || anime.title}
                   </h3>
                   <div className="flex items-center gap-1 text-xs text-gray-400 mb-2">
-                    <span className="bg-white/10 px-1.5 py-0.5 rounded text-white">{(anime as Record<string, any>).format || 'TV'}</span>
+                    <span className="bg-white/10 px-1.5 py-0.5 rounded text-white">{runtimeAnime.format || 'TV'}</span>
                     <span>•</span>
                     <span className="flex items-center"><Play className="w-3 h-3 mr-1" /> {anime.episodes || '?'} eps</span>
                   </div>

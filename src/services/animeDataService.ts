@@ -1,4 +1,5 @@
-// Interface for anime basic info
+import { getBackendUrl } from '@/lib/apiConfig';
+
 export interface AnimeBasicInfo {
   id: string;
   malId: number;
@@ -10,11 +11,19 @@ export interface AnimeBasicInfo {
   releaseYear?: string;
 }
 
-// Cache for anime data to avoid repeated API calls
-const animeCache = new Map<number, AnimeBasicInfo>();
+interface JikanAnimeDetail {
+  mal_id: number;
+  title?: string;
+  title_english?: string;
+  images?: { jpg?: { large_image_url?: string; image_url?: string } };
+  episodes?: number;
+  status?: string;
+  genres?: Array<{ name: string }>;
+  year?: number;
+}
 
-// Backend URL — empty string means same origin
-const BACKEND_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? '' : 'https://backend.nyanime.qzz.io');
+const animeCache = new Map<number, AnimeBasicInfo>();
+const BACKEND_URL = getBackendUrl();
 
 /**
  * Fetch anime info via the backend browse proxy (which handles Jikan + AniList fallback)
@@ -60,7 +69,7 @@ export const fetchAnimeInfo = async (malId: number): Promise<AnimeBasicInfo | nu
     try {
       const jikanRes = await fetch(`https://api.jikan.moe/v4/anime/${malId}/full`);
       if (jikanRes.ok) {
-        const jikanData = await jikanRes.json();
+        const jikanData = (await jikanRes.json()) as { data?: JikanAnimeDetail };
         const anime = jikanData.data;
         if (!anime) return null;
         const animeInfo: AnimeBasicInfo = {
@@ -70,7 +79,7 @@ export const fetchAnimeInfo = async (malId: number): Promise<AnimeBasicInfo | nu
           image: anime.images?.jpg?.large_image_url || anime.images?.jpg?.image_url || '/placeholder.svg',
           totalEpisodes: anime.episodes || 0,
           status: anime.status,
-          genres: anime.genres ? anime.genres.map((g: any) => g.name) : [],
+          genres: anime.genres ? anime.genres.map((g) => g.name) : [],
           releaseYear: anime.year ? String(anime.year) : 'Unknown',
         };
         animeCache.set(malId, animeInfo);
@@ -126,10 +135,10 @@ export const searchAnimeByTitle = async (title: string): Promise<AnimeBasicInfo[
     try {
       const jikanRes = await fetch(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(title)}&sfw=true`);
       if (jikanRes.ok) {
-        const jikanData = await jikanRes.json();
+        const jikanData = (await jikanRes.json()) as { data?: JikanAnimeDetail[] };
         if (!jikanData.data) return [];
         
-        return jikanData.data.slice(0, 10).map((anime: any): AnimeBasicInfo => {
+        return jikanData.data.slice(0, 10).map((anime): AnimeBasicInfo => {
           return {
             id: String(anime.mal_id),
             malId: Number(anime.mal_id),
@@ -137,7 +146,7 @@ export const searchAnimeByTitle = async (title: string): Promise<AnimeBasicInfo[
             image: String(anime.images?.jpg?.large_image_url || anime.images?.jpg?.image_url || '/placeholder.svg'),
             totalEpisodes: Number(anime.episodes) || 0,
             status: String(anime.status || 'Unknown'),
-            genres: anime.genres ? anime.genres.map((g: any) => g.name) : [],
+            genres: anime.genres ? anime.genres.map((g) => g.name) : [],
             releaseYear: anime.year ? String(anime.year) : 'Unknown',
           };
         });

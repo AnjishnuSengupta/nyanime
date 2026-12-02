@@ -253,7 +253,7 @@ const AnimeDetails = () => {
           'anime online',
           'free anime streaming'
         ]}
-        canonicalUrl={`https://nyanime.qzz.io/anime/${id}`}
+        canonicalUrl={`https://www.nyanime.qd.je/anime/${id}`}
         ogType="video.tv_show"
         ogImage={anime.image}
         jsonLd={getAnimeSchema({

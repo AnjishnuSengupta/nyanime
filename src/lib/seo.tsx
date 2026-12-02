@@ -21,7 +21,7 @@ export interface SEOMetaData {
   };
 }
 
-const BASE_URL = 'https://nyanime.qzz.io';
+const BASE_URL = 'https://www.nyanime.qd.je';
 const SITE_NAME = 'Nyanime';
 const DEFAULT_DESCRIPTION = 'Watch anime online for free with Nyanime. Streaming thousands of anime series and movies. The ultimate anime streaming platform.';
 const DEFAULT_KEYWORDS = ['anime', 'watch anime', 'nyanime', 'free anime', 'anime streaming', 'online anime', 'best anime site'];

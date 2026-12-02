@@ -1,15 +1,17 @@
 # Redirects and Rewrites for NyAnime
 # Works with Netlify, Cloudflare Pages
 
-# Redirect HTTP to HTTPS (handled by platform usually, but good to specify)
-http://nyanime.qzz.io/*    https://www.nyanime.qzz.io/:splat    301!
-http://www.nyanime.qzz.io/*    https://www.nyanime.qzz.io/:splat    301!
-
-# Redirect non-www to www (canonical URL)
-https://nyanime.qzz.io/*    https://www.nyanime.qzz.io/:splat    301!
+# Redirect HTTP to HTTPS and old/apex domains to canonical www.nyanime.qd.je
+http://nyanime.qd.je/*    https://www.nyanime.qd.je/:splat    301!
+http://www.nyanime.qd.je/*    https://www.nyanime.qd.je/:splat    301!
+https://nyanime.qd.je/*    https://www.nyanime.qd.je/:splat    301!
+http://nyanime.qzz.io/*    https://www.nyanime.qd.je/:splat    301!
+http://www.nyanime.qzz.io/*    https://www.nyanime.qd.je/:splat    301!
+https://nyanime.qzz.io/*    https://www.nyanime.qd.je/:splat    301!
+https://www.nyanime.qzz.io/*    https://www.nyanime.qd.je/:splat    301!
 
 # API proxies to Render backend
-/api/*    https://nyanime-backend-v2.onrender.com/api/:splat    200
+/api/*    https://nyanime-5nwv.onrender.com/api/:splat    200
 
 # SPA fallback - all routes go to index.html for client-side routing
 /*    /index.html    200

@@ -8,6 +8,7 @@ import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
 import Index from "./pages/Index";
 import NetworkStatus from "./components/NetworkStatus";
 import InstallPrompt from "./components/InstallPrompt";
+import EpisodeReleaseNotifier from "./components/EpisodeReleaseNotifier";
 import { HelmetProvider } from "react-helmet-async";
 
 const AnimeDetails = lazy(() => import("./pages/AnimeDetails"));
@@ -42,9 +43,8 @@ const queryClient = new QueryClient({
 });
 
 /**
- * Wraps each page with a CSS-only fade + slide-up entrance on route change.
- * Uses tailwindcss-animate classes (already installed via tailwindcss-animate).
- * Must be rendered inside <BrowserRouter> so useLocation is available.
+ * Opacity-only fade on route change.
+ * Avoids transforms on ancestor containers so fixed elements like Header stay pinned on scroll.
  */
 const PageTransition = ({ children }: { children: React.ReactNode }) => {
   const location = useLocation();
@@ -53,18 +53,13 @@ const PageTransition = ({ children }: { children: React.ReactNode }) => {
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    // Force re-trigger by removing then re-adding the animate-in classes
-    el.classList.remove('animate-in', 'fade-in', 'slide-in-from-bottom-2');
-    void el.offsetWidth; // force reflow
-    el.classList.add('animate-in', 'fade-in', 'slide-in-from-bottom-2');
+    el.classList.remove('route-fade-in');
+    void el.offsetWidth;
+    el.classList.add('route-fade-in');
   }, [location.pathname]);
 
   return (
-    <div
-      ref={ref}
-      className="animate-in fade-in slide-in-from-bottom-2 duration-200"
-      style={{ animationFillMode: 'both' }}
-    >
+    <div ref={ref} className="route-fade-in">
       {children}
     </div>
   );
@@ -78,6 +73,7 @@ const App = () => (
         <Sonner />
         <NetworkStatus />
         <InstallPrompt />
+        <EpisodeReleaseNotifier />
         <BrowserRouter>
           <Suspense fallback={<PageLoader />}>
             <Routes>

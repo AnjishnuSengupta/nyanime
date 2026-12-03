@@ -304,6 +304,8 @@ nyanime/
 │   │   ├── SearchBar.tsx        # Search with debounce
 │   │   ├── SearchFilters.tsx    # Genre/type/status filters
 │   │   ├── InstallPrompt.tsx    # PWA install banner
+│   │   ├── NotificationPermissionBanner.tsx # Browser notification permission CTA
+│   │   ├── EpisodeReleaseNotifier.tsx # Background new-episode alert checker
 │   │   ├── RandomAnimeButton.tsx # Shuffle/discover button
 │   │   ├── NetworkStatus.tsx    # Offline/online indicator
 │   │   └── ui/                  # shadcn/ui components (Radix primitives)
@@ -328,7 +330,8 @@ nyanime/
 │   │   ├── animeService.ts         # Jikan API wrapper for anime metadata
 │   │   ├── animeDataService.ts     # Supplementary Firestore read operations
 │   │   ├── streamProxyService.ts   # Builds /stream proxy URLs with encoded headers
-│   │   ├── animeAvatarService.ts   # MAL character image cache for avatars
+│   │   ├── episodeNotificationService.ts # Browser notification permissions & release checker
+│   │   ├── animeAvatarService.ts   # Anime avatar helper (nekos.life + preset fallback)
 │   │   └── characterService.ts     # Anime character data via Jikan
 │   ├── hooks/
 │   │   ├── useAnimeData.tsx        # Data fetching hooks (TanStack Query)

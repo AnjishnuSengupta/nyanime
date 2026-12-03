@@ -1,10 +1,11 @@
 
-import React, { useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import Header from '../components/Header';
 import HeroSection from '../components/HeroSection';
 import CategoryRow from '../components/CategoryRow';
 import AnimeCard from '../components/AnimeCard';
 import ContinueWatching from '../components/ContinueWatching';
+import NotificationPermissionBanner from '../components/NotificationPermissionBanner';
 import { SEO, getOrganizationSchema } from '../lib/seo';
 import { 
   useTrendingAnime, 
@@ -14,8 +15,13 @@ import {
 import { CategorySkeleton, GridSkeleton, HeroSkeleton } from '../components/LoadingSkeletons';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { ChevronRight } from 'lucide-react';
+import { BellRing, ChevronRight } from 'lucide-react';
 import { toast } from '@/hooks/use-toast';
+import {
+  getNotificationPermission,
+  isEpisodeAlertsEnabled,
+  requestEpisodeNotifications,
+} from '@/services/episodeNotificationService';
 
 const GitHubIcon = ({ className }: { className?: string }) => (
   <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
@@ -23,66 +29,62 @@ const GitHubIcon = ({ className }: { className?: string }) => (
   </svg>
 );
 
+const deduplicateAnime = <T extends { id: number }>(animeList: T[]): T[] => {
+  const seen = new Set<number>();
+  return animeList.filter((anime) => {
+    if (seen.has(anime.id)) return false;
+    seen.add(anime.id);
+    return true;
+  });
+};
+
 const Index = () => {
   const { data: trendingAnime = [], isLoading: trendingLoading } = useTrendingAnime();
   const { data: popularAnime = [], isLoading: popularLoading } = usePopularAnime();
   const { data: seasonalAnime = [], isLoading: seasonalLoading } = useSeasonalAnime();
   const [activeTab, setActiveTab] = useState('trending');
+  const [notifPermission, setNotifPermission] = useState(getNotificationPermission);
+  const [alertsActive, setAlertsActive] = useState(isEpisodeAlertsEnabled);
 
-  // Helper function to deduplicate anime by ID
-  const deduplicateAnime = (animeList: typeof popularAnime) => {
-    const seen = new Set<number>();
-    return animeList.filter(anime => {
-      if (seen.has(anime.id)) return false;
-      seen.add(anime.id);
-      return true;
-    });
-  };
+  useEffect(() => {
+    const syncAlerts = () => {
+      setNotifPermission(getNotificationPermission());
+      setAlertsActive(isEpisodeAlertsEnabled());
+    };
+    window.addEventListener('episodeAlertsChanged', syncAlerts);
+    return () => window.removeEventListener('episodeAlertsChanged', syncAlerts);
+  }, []);
 
-  // Create categories for highlights with deduplication
-  const getNewAnime = () => {
-    return deduplicateAnime(
-      popularAnime.filter(anime => parseInt(anime.year) >= 2023)
-    ).slice(0, 10);
-  };
-  
-  const getActionAnime = () => {
-    return deduplicateAnime(
-      popularAnime.filter(anime => 
-        anime.category.toLowerCase().includes('action')
-      )
-    ).slice(0, 10);
-  };
-  
-  const getRomanceAnime = () => {
-    return deduplicateAnime(
-      popularAnime.filter(anime => 
-        anime.category.toLowerCase().includes('romance')
-      )
-    ).slice(0, 10);
-  };
-  
-  // Hot this week - deduplicate before rendering
-  const getHotThisWeek = () => {
-    return deduplicateAnime(
-      [...popularAnime].sort(() => 0.5 - Math.random())
-    ).slice(0, 10);
-  };
-  
-  // Top rated - deduplicate and sort by rating
-  const getTopRated = () => {
-    return deduplicateAnime(
-      [...popularAnime].sort((a, b) => {
-        const ratingA = parseFloat(a.rating) || 0;
-        const ratingB = parseFloat(b.rating) || 0;
-        return ratingB - ratingA;
-      })
-    ).slice(0, 10);
-  };
+  const uniqueTrendingAnime = useMemo(() => deduplicateAnime(trendingAnime), [trendingAnime]);
+  const uniquePopularAnime = useMemo(() => deduplicateAnime(popularAnime), [popularAnime]);
+  const uniqueSeasonalAnime = useMemo(() => deduplicateAnime(seasonalAnime), [seasonalAnime]);
+
+  const newAnime = useMemo(
+    () => uniquePopularAnime.filter((anime) => parseInt(anime.year, 10) >= 2023).slice(0, 10),
+    [uniquePopularAnime]
+  );
+
+  const actionAnime = useMemo(
+    () => uniquePopularAnime.filter((anime) => anime.category.toLowerCase().includes('action')).slice(0, 10),
+    [uniquePopularAnime]
+  );
+
+  const hotThisWeek = useMemo(
+    () => uniqueTrendingAnime.slice(0, 10),
+    [uniqueTrendingAnime]
+  );
+
+  const topRated = useMemo(
+    () =>
+      [...uniquePopularAnime]
+        .sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0))
+        .slice(0, 10),
+    [uniquePopularAnime]
+  );
 
   if (trendingLoading && popularLoading && seasonalLoading) {
     return (
-      <div className="min-h-screen bg-anime-darker animate-fade-in">
+      <div className="min-h-screen bg-anime-darker">
         <Header />
         <main>
           <HeroSkeleton />
@@ -93,19 +95,8 @@ const Index = () => {
     );
   }
 
-  const newAnime = getNewAnime();
-  const actionAnime = getActionAnime();
-  const romanceAnime = getRomanceAnime();
-  const hotThisWeek = getHotThisWeek();
-  const topRated = getTopRated();
-
-  // Deduplicate main tab data
-  const uniqueTrendingAnime = deduplicateAnime(trendingAnime);
-  const uniquePopularAnime = deduplicateAnime(popularAnime);
-  const uniqueSeasonalAnime = deduplicateAnime(seasonalAnime);
-
   return (
-    <div className="min-h-screen bg-anime-darker animate-fade-in">
+    <div className="min-h-screen bg-anime-darker">
       <SEO
         title="Watch Anime Online Free - Top Trending & Popular Series"
         description="Watch thousands of anime series and movies in high quality for free. Nyanime features trending anime, popular series, seasonal releases, and top-rated shows with clean streaming."
@@ -118,12 +109,15 @@ const Index = () => {
       
       <main>
         <HeroSection />
-        
+
+        {/* Notification Permission Banner */}
+        <NotificationPermissionBanner />
+
         {/* Continue Watching Section */}
         <ContinueWatching />
         
         {/* Featured Content Tabs */}
-        <section className="py-4 sm:py-6 md:py-8">
+        <section className="py-5 sm:py-7 md:py-9">
           <div className="container mx-auto px-4 md:px-6">
             <Tabs 
               defaultValue="trending" 
@@ -131,15 +125,15 @@ const Index = () => {
               value={activeTab}
               onValueChange={setActiveTab}
             >
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4 sm:mb-6">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5 sm:mb-6">
                 <div className="overflow-x-auto scrollbar-hide -mx-4 px-4 sm:mx-0 sm:px-0">
-                  <TabsList className="bg-anime-dark h-10 inline-flex w-auto min-w-full sm:min-w-0">
-                    <TabsTrigger value="trending" className="text-xs sm:text-sm whitespace-nowrap px-2 sm:px-3 relative data-[state=active]:after:absolute data-[state=active]:after:-bottom-1 data-[state=active]:after:left-0 data-[state=active]:after:w-full data-[state=active]:after:h-0.5 data-[state=active]:after:bg-gradient-to-r data-[state=active]:after:from-anime-purple data-[state=active]:after:to-anime-pink data-[state=active]:after:animate-pulse">Trending</TabsTrigger>
-                    <TabsTrigger value="popular" className="text-xs sm:text-sm whitespace-nowrap px-2 sm:px-3 relative data-[state=active]:after:absolute data-[state=active]:after:-bottom-1 data-[state=active]:after:left-0 data-[state=active]:after:w-full data-[state=active]:after:h-0.5 data-[state=active]:after:bg-gradient-to-r data-[state=active]:after:from-anime-purple data-[state=active]:after:to-anime-pink data-[state=active]:after:animate-pulse">Popular</TabsTrigger>
-                    <TabsTrigger value="seasonal" className="text-xs sm:text-sm whitespace-nowrap px-2 sm:px-3 relative data-[state=active]:after:absolute data-[state=active]:after:-bottom-1 data-[state=active]:after:left-0 data-[state=active]:after:w-full data-[state=active]:after:h-0.5 data-[state=active]:after:bg-gradient-to-r data-[state=active]:after:from-anime-purple data-[state=active]:after:to-anime-pink data-[state=active]:after:animate-pulse">Seasonal</TabsTrigger>
-                    <TabsTrigger value="new" className="text-xs sm:text-sm whitespace-nowrap px-2 sm:px-3 relative data-[state=active]:after:absolute data-[state=active]:after:-bottom-1 data-[state=active]:after:left-0 data-[state=active]:after:w-full data-[state=active]:after:h-0.5 data-[state=active]:after:bg-gradient-to-r data-[state=active]:after:from-anime-purple data-[state=active]:after:to-anime-pink data-[state=active]:after:animate-pulse">New</TabsTrigger>
-                    <TabsTrigger value="hot" className="text-xs sm:text-sm whitespace-nowrap px-2 sm:px-3 relative data-[state=active]:after:absolute data-[state=active]:after:-bottom-1 data-[state=active]:after:left-0 data-[state=active]:after:w-full data-[state=active]:after:h-0.5 data-[state=active]:after:bg-gradient-to-r data-[state=active]:after:from-anime-purple data-[state=active]:after:to-anime-pink data-[state=active]:after:animate-pulse">Hot</TabsTrigger>
-                    <TabsTrigger value="top" className="text-xs sm:text-sm whitespace-nowrap px-2 sm:px-3 relative data-[state=active]:after:absolute data-[state=active]:after:-bottom-1 data-[state=active]:after:left-0 data-[state=active]:after:w-full data-[state=active]:after:h-0.5 data-[state=active]:after:bg-gradient-to-r data-[state=active]:after:from-anime-purple data-[state=active]:after:to-anime-pink data-[state=active]:after:animate-pulse">Top Rated</TabsTrigger>
+                  <TabsList className="bg-white/[0.04] border border-white/10 p-1 rounded-full h-auto inline-flex w-auto gap-1">
+                    <TabsTrigger value="trending" className="text-xs sm:text-sm whitespace-nowrap rounded-full px-3.5 py-1.5 text-white/70 data-[state=active]:bg-anime-purple data-[state=active]:text-white data-[state=active]:shadow-sm transition-colors">Trending</TabsTrigger>
+                    <TabsTrigger value="popular" className="text-xs sm:text-sm whitespace-nowrap rounded-full px-3.5 py-1.5 text-white/70 data-[state=active]:bg-anime-purple data-[state=active]:text-white data-[state=active]:shadow-sm transition-colors">Popular</TabsTrigger>
+                    <TabsTrigger value="seasonal" className="text-xs sm:text-sm whitespace-nowrap rounded-full px-3.5 py-1.5 text-white/70 data-[state=active]:bg-anime-purple data-[state=active]:text-white data-[state=active]:shadow-sm transition-colors">Seasonal</TabsTrigger>
+                    <TabsTrigger value="new" className="text-xs sm:text-sm whitespace-nowrap rounded-full px-3.5 py-1.5 text-white/70 data-[state=active]:bg-anime-purple data-[state=active]:text-white data-[state=active]:shadow-sm transition-colors">New</TabsTrigger>
+                    <TabsTrigger value="hot" className="text-xs sm:text-sm whitespace-nowrap rounded-full px-3.5 py-1.5 text-white/70 data-[state=active]:bg-anime-purple data-[state=active]:text-white data-[state=active]:shadow-sm transition-colors">Hot</TabsTrigger>
+                    <TabsTrigger value="top" className="text-xs sm:text-sm whitespace-nowrap rounded-full px-3.5 py-1.5 text-white/70 data-[state=active]:bg-anime-purple data-[state=active]:text-white data-[state=active]:shadow-sm transition-colors">Top Rated</TabsTrigger>
                   </TabsList>
                 </div>
                 <a href="/anime" className="text-xs sm:text-sm text-anime-purple flex items-center hover:underline whitespace-nowrap ml-4 sm:ml-0">
@@ -300,14 +294,6 @@ const Index = () => {
           )}
           
           {/* Additional highlight sections */}
-          {!popularLoading && hotThisWeek.length > 0 && (
-            <CategoryRow 
-              title="Hot This Week" 
-              seeAllLink="/anime?category=hot"
-              animeList={hotThisWeek}
-            />
-          )}
-          
           {!popularLoading && topRated.length > 0 && (
             <CategoryRow 
               title="Top Rated Anime" 
@@ -323,61 +309,79 @@ const Index = () => {
               animeList={actionAnime}
             />
           )}
-          
-          {!popularLoading && romanceAnime.length > 0 && (
-            <CategoryRow 
-              title="Romance Anime" 
-              seeAllLink="/anime?genre=romance"
-              animeList={romanceAnime}
-            />
-          )}
         </>
         
         {/* Genres */}
-        <section className="py-10 md:py-16 bg-anime-dark">
+        <section
+          className="py-10 md:py-14 bg-anime-dark/60 border-t border-white/5"
+          style={{ contentVisibility: 'auto', containIntrinsicSize: '0 280px' }}
+        >
           <div className="container mx-auto px-4 md:px-6">
-            <h2 className="text-2xl font-bold text-white mb-8 text-center">Explore by Genre</h2>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 md:gap-4">
+            <div className="flex items-center justify-between mb-6">
+              <h2 className="text-xl sm:text-2xl font-bold text-white">Explore by Genre</h2>
+              <a href="/anime" className="text-xs sm:text-sm text-anime-purple hover:underline flex items-center">
+                All Genres <ChevronRight className="h-4 w-4 ml-0.5" />
+              </a>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 md:gap-3.5">
               {['Action', 'Comedy', 'Drama', 'Fantasy', 'Horror', 'Romance', 'Sci-Fi', 'Slice of Life', 'Adventure', 'Mystery', 'Supernatural', 'Sports'].map((genre) => (
                 <a 
                   key={genre}
                   href={`/anime?genre=${genre.toLowerCase()}`} 
-                  className="group glass-card p-8 flex flex-col items-center justify-center transition-transform hover:scale-105"
+                  className="group glass-card rounded-xl px-4 py-3.5 border border-white/10 hover:border-anime-purple/40 hover:bg-anime-purple/10 flex items-center justify-between transition-[border-color,background-color] duration-200"
                 >
-                  <span className="text-lg font-semibold text-white group-hover:text-anime-purple transition-colors">{genre}</span>
+                  <span className="text-sm sm:text-base font-medium text-white group-hover:text-anime-purple transition-colors">{genre}</span>
+                  <ChevronRight className="h-4 w-4 text-white/40 group-hover:text-anime-purple transition-colors" />
                 </a>
               ))}
             </div>
           </div>
         </section>
         
-        {/* Newsletter */}
-        <section className="py-16 md:py-24">
+        {/* Episode Release Alerts */}
+        <section className="py-12 md:py-16">
           <div className="container mx-auto px-4 md:px-6">
-            <div className="max-w-3xl mx-auto text-center">
-              <h2 className="text-3xl font-bold text-white mb-4">Stay Updated with New Releases</h2>
-              <p className="text-white/70 mb-8">Get notified about new episodes, seasonal anime, and exclusive content.</p>
-              <form className="flex flex-col sm:flex-row gap-3 max-w-md mx-auto">
-                <input 
-                  type="email" 
-                  placeholder="Enter your email" 
-                  className="flex-1 px-4 py-3 rounded-lg bg-anime-gray border border-white/10 text-white focus:outline-none focus:ring-2 focus:ring-anime-purple"
-                />
-                <Button 
-                  type="submit" 
-                  className="px-6 py-3 bg-anime-purple text-white font-medium rounded-lg hover:bg-anime-purple/90 transition-colors"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    toast({
-                      title: "Subscribed!",
-                      description: "You've been added to our newsletter.",
-                      duration: 3000,
-                    });
+            <div className="max-w-3xl mx-auto glass-card rounded-2xl border border-white/10 p-6 sm:p-8 flex flex-col sm:flex-row items-center justify-between gap-6">
+              <div className="text-center sm:text-left">
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-anime-purple/15 border border-anime-purple/25 px-3 py-1 text-xs font-medium text-anime-purple mb-3">
+                  <BellRing className="h-3.5 w-3.5" />
+                  <span>Episode Alerts</span>
+                </div>
+                <h2 className="text-2xl font-bold text-white mb-1.5">Never miss a new episode</h2>
+                <p className="text-white/65 text-sm max-w-md">
+                  Enable browser notifications to get an instant alert when an anime you&apos;re watching releases a new episode.
+                </p>
+              </div>
+              {notifPermission !== 'unsupported' && (
+                <Button
+                  type="button"
+                  disabled={notifPermission === 'denied' || alertsActive}
+                  className="px-6 py-3 bg-anime-purple text-white font-semibold rounded-full hover:bg-anime-purple/90 active:scale-[0.97] transition-[transform,background-color] duration-150 shrink-0 disabled:opacity-70"
+                  onClick={async () => {
+                    const result = await requestEpisodeNotifications();
+                    setNotifPermission(result);
+                    setAlertsActive(isEpisodeAlertsEnabled());
+                    if (result === 'granted') {
+                      toast({
+                        title: 'Episode alerts enabled',
+                        description: "We'll alert you as soon as new episodes drop.",
+                      });
+                    } else if (result === 'denied') {
+                      toast({
+                        title: 'Notifications blocked',
+                        description: 'Please allow notifications in your browser settings to enable alerts.',
+                        variant: 'destructive',
+                      });
+                    }
                   }}
                 >
-                  Subscribe
+                  {alertsActive
+                    ? 'Notifications Active'
+                    : notifPermission === 'denied'
+                    ? 'Blocked in Browser'
+                    : 'Enable Notifications'}
                 </Button>
-              </form>
+              )}
             </div>
           </div>
         </section>

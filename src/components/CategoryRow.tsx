@@ -20,14 +20,17 @@ interface CategoryRowProps {
 const CategoryRow = ({ title, seeAllLink, animeList }: CategoryRowProps) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-  // Deduplicate anime list to ensure no duplicates within category
+  // Limit each horizontal row to 12 unique items to keep Android/laptop DOM light
   const uniqueAnimeList = React.useMemo(() => {
     const seen = new Set<number>();
-    return animeList.filter(anime => {
-      if (seen.has(anime.id)) return false;
+    const out = [];
+    for (const anime of animeList) {
+      if (seen.has(anime.id)) continue;
       seen.add(anime.id);
-      return true;
-    });
+      out.push(anime);
+      if (out.length >= 12) break;
+    }
+    return out;
   }, [animeList]);
 
   const scroll = (direction: 'left' | 'right') => {
@@ -44,7 +47,10 @@ const CategoryRow = ({ title, seeAllLink, animeList }: CategoryRowProps) => {
   };
 
   return (
-    <section className="py-6 md:py-10">
+    <section
+      className="py-5 md:py-8"
+      style={{ contentVisibility: 'auto', containIntrinsicSize: '0 320px' }}
+    >
       <div className="container mx-auto px-4 md:px-6">
         {/* Section Header */}
         <div className="flex items-center justify-between mb-5">

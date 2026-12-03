@@ -91,10 +91,10 @@ const GitHubStarButton = () => {
       rel="noopener noreferrer"
       aria-label={ariaLabel}
       title="Star NyAnime on GitHub"
-      className="gh-star-pill shrink-0 inline-flex items-center gap-1.5 sm:gap-2 h-8 px-2.5 sm:px-3 rounded-full bg-black/40 backdrop-blur-md border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-anime-purple/70"
+      className="gh-star-pill shrink-0 inline-flex items-center gap-1.5 sm:gap-2 h-8 px-2.5 sm:px-3 rounded-full bg-white/[0.08] backdrop-blur-xl border border-white/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_4px_16px_rgba(0,0,0,0.28)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-anime-purple/70"
     >
       {/* Dark GitHub mark badge */}
-      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#09090f] border border-white/15 shadow-inner">
+      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#09090f] ring-1 ring-white/15 shadow-inner">
         <svg
           viewBox="0 0 24 24"
           fill="currentColor"

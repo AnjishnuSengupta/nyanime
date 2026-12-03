@@ -1,14 +1,19 @@
 import { useEffect, useState, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Bell, Play, Clock, Radio, RefreshCw, LogIn } from 'lucide-react';
+import { Bell, BellRing, Play, Clock, Radio, RefreshCw, LogIn } from 'lucide-react';
 import Header from '../components/Header';
 import { SEO } from '../lib/seo';
 import { Button } from '@/components/ui/button';
 import { getUserData } from '@/services/firebaseAuthService';
 import { useAiringCountdown } from '../hooks/useAiringCountdown';
 import { getAnimeById } from '../services/animeService';
-
-const BASE_URL = import.meta.env.VITE_API_URL || '';
+import { getBackendUrl } from '@/lib/apiConfig';
+import {
+  getNotificationPermission,
+  isEpisodeAlertsEnabled,
+  requestEpisodeNotifications,
+  setEpisodeAlertsEnabled,
+} from '@/services/episodeNotificationService';
 
 interface NextEpisodeData {
   anilistId: number;
@@ -109,8 +114,31 @@ const Notifications = () => {
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
+  const [permission, setPermission] = useState(getNotificationPermission);
+  const [alertsEnabled, setAlertsEnabled] = useState(isEpisodeAlertsEnabled);
   const userId = localStorage.getItem('userId');
   const isLoggedIn = !!userId;
+
+  useEffect(() => {
+    const syncAlerts = () => {
+      setPermission(getNotificationPermission());
+      setAlertsEnabled(isEpisodeAlertsEnabled());
+    };
+    window.addEventListener('episodeAlertsChanged', syncAlerts);
+    return () => window.removeEventListener('episodeAlertsChanged', syncAlerts);
+  }, []);
+
+  const handleEnableAlerts = async () => {
+    const res = await requestEpisodeNotifications();
+    setPermission(res);
+    setAlertsEnabled(isEpisodeAlertsEnabled());
+  };
+
+  const handleToggleAlerts = () => {
+    const next = !alertsEnabled;
+    setEpisodeAlertsEnabled(next);
+    setAlertsEnabled(next);
+  };
 
   const loadNotifications = useCallback(async () => {
     if (!userId) {
@@ -121,7 +149,6 @@ const Notifications = () => {
     try {
       setIsLoading(true);
 
-      // Get watch history
       const userData = await getUserData(userId);
       const history = userData?.history || [];
 
@@ -131,49 +158,42 @@ const Notifications = () => {
         return;
       }
 
-      // Deduplicate anime IDs (most recent episode per anime)
       const uniqueIds = [...new Set(history.map((h) => h.animeId))];
+      const baseUrl = getBackendUrl();
 
-      // Fetch batch next-episode data
       let batchData: NextEpisodeData[] = [];
       try {
-        const batchRes = await fetch(`${BASE_URL}/api/anime/next-episode-batch?ids=${uniqueIds.join(',')}`);
+        const batchRes = await fetch(`${baseUrl}/api/anime/next-episode-batch?ids=${uniqueIds.join(',')}`);
         if (batchRes.ok) {
           batchData = await batchRes.json();
-        } else {
-          console.warn('[Notifications] Batch fetch returned non-ok status');
         }
       } catch (err) {
         console.error('[Notifications] Failed to fetch batch next-episode data:', err);
       }
 
-      // Only keep anime that are actually airing (have airingAt data)
       const airingEntries = batchData.filter((d) => d.airingAt !== null);
-
-      // Sort by soonest airing
       airingEntries.sort((a, b) => (a.airingAt ?? 0) - (b.airingAt ?? 0));
 
-      // Fetch anime info for display
-      const notificationItems: NotificationItem[] = [];
-      for (const entry of airingEntries.slice(0, 20)) {
-        try {
-          const info = await getAnimeById(entry.anilistId);
-          if (info) {
-            notificationItems.push({
+      const settled = await Promise.all(
+        airingEntries.slice(0, 20).map(async (entry): Promise<NotificationItem | null> => {
+          try {
+            const info = await getAnimeById(entry.anilistId);
+            if (!info) return null;
+            return {
               anilistId: entry.anilistId,
               title: info.title,
               image: info.image,
               nextEpisode: entry.nextEpisode,
               airingAt: entry.airingAt,
               broadcast: entry.broadcast,
-            });
+            };
+          } catch {
+            return null;
           }
-        } catch {
-          // skip failed fetches silently
-        }
-      }
+        })
+      );
 
-      setItems(notificationItems);
+      setItems(settled.filter((entry): entry is NotificationItem => entry !== null));
       setLastRefreshed(new Date());
     } catch (err) {
       console.error('[Notifications] Failed to load:', err);
@@ -256,6 +276,45 @@ const Notifications = () => {
             Refresh
           </Button>
         </div>
+
+        {/* Browser Episode Alert Preference */}
+        {permission !== 'unsupported' && (
+          <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.04] backdrop-blur-md p-4">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-anime-purple/20 border border-anime-purple/30 text-anime-purple">
+                <BellRing className="h-4 w-4" />
+              </div>
+              <div>
+                <p className="text-sm font-medium text-white">Browser Release Notifications</p>
+                <p className="text-xs text-white/55">
+                  {permission === 'denied'
+                    ? 'Notifications are blocked in your browser site settings.'
+                    : alertsEnabled
+                    ? 'Active — we will alert you when a watched series drops a new episode.'
+                    : 'Get alerted automatically when a series you watch releases a new episode.'}
+                </p>
+              </div>
+            </div>
+            {permission === 'granted' ? (
+              <Button
+                size="sm"
+                variant={alertsEnabled ? 'secondary' : 'default'}
+                onClick={handleToggleAlerts}
+                className="rounded-full shrink-0"
+              >
+                {alertsEnabled ? 'Alerts Active' : 'Resume Alerts'}
+              </Button>
+            ) : permission === 'default' ? (
+              <Button
+                size="sm"
+                onClick={() => void handleEnableAlerts()}
+                className="rounded-full bg-anime-purple hover:bg-anime-purple/90 text-white shrink-0"
+              >
+                Enable Alerts
+              </Button>
+            ) : null}
+          </div>
+        )}
 
         {/* Loading skeleton */}
         {isLoading && (

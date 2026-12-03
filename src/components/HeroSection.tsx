@@ -1,47 +1,21 @@
-
-import React, { Suspense, lazy, useState, useEffect, useRef, useCallback } from 'react';
-import { Play, ChevronRight, Pause } from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Play, ChevronRight, Pause, Star } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTrendingAnime, usePopularAnime, useSeasonalAnime } from '../hooks/useAnimeData';
 import { AnimeData } from '../services/animeService';
-
-const Liquid = lazy(() =>
-  import('@/components/canvasui/Liquid').then((m) => ({ default: m.Liquid }))
-);
-function useIsDesktopViewport(breakpointPx = 768): boolean {
-  const [isDesktop, setIsDesktop] = useState(
-    () => typeof window !== 'undefined' && window.innerWidth >= breakpointPx
-  );
-
-  useEffect(() => {
-    const mq = window.matchMedia(`(min-width: ${breakpointPx}px)`);
-    const handler = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
-    mq.addEventListener('change', handler);
-    return () => mq.removeEventListener('change', handler);
-  }, [breakpointPx]);
-
-  return isDesktop;
-}
+import { HeroSkeleton } from './LoadingSkeletons';
 
 const HeroSection = () => {
-  const isDesktop = useIsDesktopViewport();
-  const [showLiquid, setShowLiquid] = useState(false);
   const { data: trendingAnime = [], isLoading: trendingLoading } = useTrendingAnime();
   const { data: popularAnime = [], isLoading: popularLoading } = usePopularAnime();
   const { data: seasonalAnime = [], isLoading: seasonalLoading } = useSeasonalAnime();
   const [currentSlide, setCurrentSlide] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
-  const slideInterval = useRef<NodeJS.Timeout | null>(null);
+  const slideInterval = useRef<ReturnType<typeof setInterval> | null>(null);
   const navigate = useNavigate();
 
-  useEffect(() => {
-    if (!isDesktop) return;
-    const timer = window.setTimeout(() => setShowLiquid(true), 250);
-    return () => window.clearTimeout(timer);
-  }, [isDesktop]);
-
-  const getFeatureSlides = (): AnimeData[] => {
-    const slides: AnimeData[] = [];
+  const slides = React.useMemo((): AnimeData[] => {
+    const picked: AnimeData[] = [];
     const seenIds = new Set<number>();
 
     const addUnique = (pool: AnimeData[], count: number) => {
@@ -49,49 +23,42 @@ const HeroSection = () => {
       for (const anime of pool) {
         if (added >= count) break;
         if (seenIds.has(anime.id)) continue;
-        slides.push(anime);
+        picked.push(anime);
         seenIds.add(anime.id);
         added++;
       }
     };
 
-    // Mix trending, popular, and seasonal anime without triggering redundant queries
     addUnique(trendingAnime, 3);
     addUnique(popularAnime, 3);
     addUnique(seasonalAnime, 2);
 
     const fillRemaining = (pool: AnimeData[]) => {
-      if (slides.length >= 8) return;
-      addUnique(pool, 8 - slides.length);
+      if (picked.length >= 8) return;
+      addUnique(pool, 8 - picked.length);
     };
 
     fillRemaining(seasonalAnime);
     fillRemaining(popularAnime);
     fillRemaining(trendingAnime);
 
-    if (slides.length === 0) {
-      return [{
-        id: 0, title: "Loading Anime...", image: "/placeholder.svg",
-        category: "Loading...", rating: "N/A", year: "N/A",
-        synopsis: "Loading content, please wait...",
-      }];
-    }
-    return slides;
-  };
+    return picked;
+  }, [trendingAnime, popularAnime, seasonalAnime]);
 
-  const slides = getFeatureSlides();
+  const slideCount = slides.length;
 
   const startSlideTimer = useCallback(() => {
     if (slideInterval.current) {
       clearInterval(slideInterval.current);
     }
+    if (slideCount <= 1) return;
 
     slideInterval.current = setInterval(() => {
       if (!isPaused) {
-        setCurrentSlide((prev) => (prev + 1) % slides.length);
+        setCurrentSlide((prev) => (prev + 1) % slideCount);
       }
-    }, 6000);
-  }, [isPaused, slides.length]);
+    }, 6500);
+  }, [isPaused, slideCount]);
 
   useEffect(() => {
     startSlideTimer();
@@ -108,43 +75,36 @@ const HeroSection = () => {
   };
 
   const togglePause = () => {
-    setIsPaused(!isPaused);
-  };
-
-  const handleWatchNow = (id: number) => {
-    navigate(`/anime/${id}`);
+    setIsPaused((prev) => !prev);
   };
 
   const isLoading = trendingLoading && popularLoading && seasonalLoading;
-  if (isLoading) {
-    return (
-      <section className="relative w-full h-[50vh] sm:h-[60vh] md:h-[70vh] lg:h-[80vh] bg-anime-darker flex items-center justify-center">
-        <div className="animate-pulse text-white text-xl">Loading featured anime...</div>
-      </section>
-    );
+  if (isLoading || slides.length === 0) {
+    return <HeroSkeleton />;
   }
 
+  const activeIndex = currentSlide % slides.length;
+  const activeSlide = slides[activeIndex];
+
   return (
-    <section className="relative w-full h-[50vh] sm:h-[60vh] md:h-[70vh] lg:h-[80vh] overflow-hidden">
-      {isDesktop && showLiquid && (
-        <div className="absolute inset-0 z-0 opacity-40 pointer-events-none">
-          <Suspense fallback={null}>
-            <Liquid className="w-full h-full" />
-          </Suspense>
-        </div>
-      )}
+    <section className="relative w-full h-[62vh] sm:h-[68vh] md:h-[76vh] max-h-[760px] overflow-hidden bg-[#090910]">
+      {/* Lightweight CSS ambient aura (replaces WebGL Liquid canvas for mobile/laptop stability) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-0 bg-[radial-gradient(ellipse_at_top_left,rgba(139,92,246,0.18),transparent_55%),radial-gradient(ellipse_at_bottom_right,rgba(14,165,233,0.12),transparent_55%)]"
+      />
 
       {/* Background Image Slider */}
       <div className="absolute inset-0 z-0">
         {slides.map((slide, index) => {
-          const isCurrent = index === currentSlide;
-          const isNext = index === (currentSlide + 1) % slides.length;
+          const isCurrent = index === activeIndex;
+          const isNext = index === (activeIndex + 1) % slides.length;
           if (!isCurrent && !isNext) return null;
 
           return (
             <div
               key={slide.id}
-              className={`absolute inset-0 transition-opacity duration-700 ease-out transform-gpu ${
+              className={`absolute inset-0 transition-opacity duration-500 ease-out ${
                 isCurrent ? 'opacity-100' : 'opacity-0 pointer-events-none'
               }`}
             >
@@ -157,78 +117,85 @@ const HeroSection = () => {
                 className="w-full h-full object-cover object-center"
               />
               <div
-                className="absolute inset-0"
-                style={{
-                  background: 'linear-gradient(to bottom, rgba(13, 13, 21, 0.5), rgba(13, 13, 21, 0.9))',
-                }}
+                aria-hidden="true"
+                className="absolute inset-0 bg-gradient-to-t from-[#0D0D15] via-[#0D0D15]/55 to-black/30"
+              />
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 bg-gradient-to-r from-[#0D0D15]/95 via-[#0D0D15]/55 to-transparent"
               />
             </div>
           );
         })}
       </div>
 
-      {/* Content */}
+      {/* Hero Foreground Content */}
       <div className="relative z-10 h-full flex flex-col justify-end">
-        <div className="container mx-auto px-4 md:px-6 pb-10 sm:pb-14 md:pb-16 lg:pb-20">
-          <div className="max-w-3xl">
-            {slides.map((slide, index) => (
-              <div
-                key={slide.id}
-                className={`p-6 rounded-2xl backdrop-blur-md bg-black/10 transition-all duration-700 ${
-                  index === currentSlide 
-                    ? 'opacity-100 transform translate-y-0' 
-                    : 'opacity-0 transform translate-y-8 absolute'
-                }`}
+        <div className="container mx-auto px-4 md:px-6 pb-12 sm:pb-16">
+          <div className="max-w-2xl rounded-2xl border border-white/10 bg-black/35 backdrop-blur-md p-5 sm:p-7 shadow-[0_20px_50px_rgba(0,0,0,0.45)]">
+            <div className="inline-flex flex-wrap items-center gap-2 bg-white/[0.08] border border-white/10 px-3 py-1 rounded-full mb-3.5">
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-yellow-300">
+                <Star className="h-3 w-3 fill-yellow-400 text-yellow-400" />
+                {activeSlide.rating}
+              </span>
+              <span className="h-3 w-px bg-white/20" aria-hidden="true" />
+              <span className="text-xs font-medium text-white/90 truncate max-w-[200px] sm:max-w-xs">
+                {activeSlide.category}
+              </span>
+              {activeSlide.year && activeSlide.year !== 'Unknown' && (
+                <>
+                  <span className="h-3 w-px bg-white/20 hidden sm:inline-block" aria-hidden="true" />
+                  <span className="text-xs text-white/65 hidden sm:inline">{activeSlide.year}</span>
+                </>
+              )}
+            </div>
+
+            <h1 className="text-2xl sm:text-4xl lg:text-[2.75rem] font-bold tracking-tight text-white mb-2.5 leading-[1.12] line-clamp-2">
+              {activeSlide.title}
+            </h1>
+
+            <p className="text-white/75 text-xs sm:text-sm md:text-[15px] leading-relaxed mb-5 line-clamp-2 max-w-xl">
+              {activeSlide.synopsis || 'Stream high-definition episodes seamlessly on NyAnime.'}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                className="inline-flex items-center px-5 sm:px-6 py-2.5 bg-anime-purple text-white text-sm font-semibold rounded-full hover:bg-anime-purple/90 active:scale-[0.97] transition-[transform,background-color] duration-150 shadow-[0_8px_24px_rgba(139,92,246,0.35)]"
+                onClick={() => navigate(`/anime/${activeSlide.id}`)}
               >
-                <div className="inline-flex items-center bg-anime-purple/20 backdrop-blur-sm px-3 py-1 rounded-full mb-4">
-                  <div className="w-2 h-2 rounded-full bg-anime-purple mr-2 animate-pulse-soft"></div>
-                  <span className="text-xs font-medium text-white">{slide.category}</span>
-                  <div className="mx-2 h-3 w-px bg-white/20"></div>
-                  <div className="flex items-center">
-                    <svg className="w-3 h-3 text-yellow-400 mr-1" fill="currentColor" viewBox="0 0 20 20">
-                      <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"></path>
-                    </svg>
-                    <span className="text-xs font-medium text-white">{slide.rating}</span>
-                  </div>
-                </div>
-                <h1 className="text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-bold text-white mb-2 sm:mb-3 leading-tight">{slide.title}</h1>
-                <p className="text-white/80 text-xs sm:text-sm md:text-base mb-4 sm:mb-6 max-w-2xl line-clamp-2 sm:line-clamp-3">
-                  {slide.synopsis ? slide.synopsis.substring(0, 150) + '...' : 'No synopsis available.'}
-                </p>
-                <div className="flex flex-wrap gap-2 sm:gap-3">
-                  <button 
-                    className="inline-flex items-center px-4 sm:px-6 py-2 sm:py-3 bg-anime-purple text-white text-sm sm:text-base font-medium rounded-full hover:bg-anime-purple/90 transition-colors"
-                    onClick={() => { handleWatchNow(slide.id); }}
-                  >
-                    <Play className="h-3 w-3 sm:h-4 sm:w-4 mr-1 sm:mr-2" /> Watch Now
-                  </button>
-                  <button 
-                    className="inline-flex items-center px-4 sm:px-6 py-2 sm:py-3 bg-white/10 backdrop-blur-sm text-white text-sm sm:text-base font-medium rounded-full hover:bg-white/20 transition-colors"
-                    onClick={() => { navigate(`/anime/${slide.id}`); }}
-                  >
-                    More Info <ChevronRight className="h-3 w-3 sm:h-4 sm:w-4 ml-1" />
-                  </button>
-                </div>
-              </div>
-            ))}
+                <Play className="h-4 w-4 mr-1.5 fill-current" /> Watch Now
+              </button>
+              <button
+                type="button"
+                className="inline-flex items-center px-5 sm:px-6 py-2.5 bg-white/10 backdrop-blur-sm border border-white/15 text-white text-sm font-medium rounded-full hover:bg-white/15 active:scale-[0.97] transition-[transform,background-color] duration-150"
+                onClick={() => navigate(`/anime/${activeSlide.id}`)}
+              >
+                More Info <ChevronRight className="h-4 w-4 ml-1" />
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
       {/* Slide Controls */}
-      <div className="absolute bottom-6 left-1/2 transform -translate-x-1/2 z-20 flex items-center space-x-3">
+      <div className="absolute bottom-4 sm:bottom-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2">
         <button
+          type="button"
+          aria-label={isPaused ? 'Resume slideshow' : 'Pause slideshow'}
           onClick={togglePause}
-          className="p-3 md:p-2 rounded-full min-w-[44px] min-h-[44px] md:min-w-0 md:min-h-0 flex items-center justify-center bg-black/30 backdrop-blur-sm hover:bg-black/50 transition-colors"
+          className="p-2 rounded-full bg-black/40 border border-white/10 backdrop-blur-sm hover:bg-black/60 text-white transition-colors"
         >
-          {isPaused ? <Play className="h-3 w-3 text-white" /> : <Pause className="h-3 w-3 text-white" />}
+          {isPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
         </button>
-        {slides.map((_, index) => (
+        {slides.map((slide, index) => (
           <button
-            key={index}
-            onClick={() => { handleSlideChange(index); }}
-            className={`w-12 h-1 rounded-full transition-all ${
-              index === currentSlide ? 'bg-anime-purple' : 'bg-white/30'
+            key={slide.id}
+            type="button"
+            aria-label={`Show slide ${index + 1}`}
+            onClick={() => handleSlideChange(index)}
+            className={`h-1.5 rounded-full transition-[width,background-color] duration-300 ${
+              index === activeIndex ? 'w-8 bg-anime-purple' : 'w-3 bg-white/30 hover:bg-white/50'
             }`}
           />
         ))}

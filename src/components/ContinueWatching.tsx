@@ -93,7 +93,13 @@ const ContinueWatching = () => {
         })
       );
 
-      setWatchProgress(settled.filter((item): item is WatchProgressItem => item !== null));
+      const items = settled.filter((item): item is WatchProgressItem => item !== null);
+      setWatchProgress(items);
+      try {
+        localStorage.setItem('continueWatching', JSON.stringify(items));
+      } catch {
+        // Ignore storage quota errors
+      }
     } catch {
       toast({
         title: "Error loading history",

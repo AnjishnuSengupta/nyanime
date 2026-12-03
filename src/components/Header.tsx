@@ -5,6 +5,8 @@ import { Menu, Bell, User, ChevronDown, LogOut, TrendingUp, Flame, Settings as S
 import SearchBar from './SearchBar';
 import GitHubStarButton from './GitHubStarButton';
 import RandomAnimeButton from './RandomAnimeButton';
+import { getBackendUrl } from '@/lib/apiConfig';
+import { getWatchingAnimeMeta } from '@/services/episodeNotificationService';
 import { 
   DropdownMenu,
   DropdownMenuContent,
@@ -73,19 +75,10 @@ const Header = () => {
       return;
     }
     try {
-      // Read watch history IDs from localStorage (fast, no Firebase round-trip)
-      const stored = localStorage.getItem('continueWatching');
-      let ids: number[] = [];
-      if (stored) {
-        try {
-          ids = (JSON.parse(stored) as Array<{ id?: number; animeId?: number }>)
-            .map((i) => i.id ?? i.animeId)
-            .filter(Boolean) as number[];
-        } catch { /* ignore */ }
-      }
+      const ids = getWatchingAnimeMeta().map((item) => item.id);
       if (ids.length === 0) return;
 
-      const baseUrl = import.meta.env.VITE_API_URL || '';
+      const baseUrl = getBackendUrl();
       const res = await fetch(`${baseUrl}/api/anime/next-episode-batch?ids=${ids.join(',')}`);
       if (!res.ok) return;
       const data = (await res.json()) as Array<{ airingAt: number | null }>;
@@ -129,8 +122,10 @@ const Header = () => {
 
   return (
     <header 
-      className={`fixed top-0 left-0 right-0 z-50 transition-all duration-300 ${
-        isScrolled ? 'glass py-3' : 'bg-transparent py-5'
+      className={`fixed top-0 left-0 right-0 z-50 transition-[background-color,padding,border-color,box-shadow] duration-200 ease-out ${
+        isScrolled
+          ? 'bg-[#090910]/85 backdrop-blur-xl border-b border-white/10 shadow-[0_8px_32px_rgba(0,0,0,0.45)] py-2.5'
+          : 'bg-gradient-to-b from-[#090910]/85 via-[#090910]/40 to-transparent py-3.5 sm:py-4'
       }`}
     >
       <div className="container mx-auto px-4 md:px-6 max-w-full">

@@ -56,6 +56,8 @@
     <!-- Preconnect for Performance -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="preconnect" href="https://s4.anilist.co" crossorigin />
+    <link rel="preconnect" href="https://nyanime-5nwv.onrender.com" crossorigin />
     
     <!-- Base Organization Schema -->
     <script type="application/ld+json">
@@ -138,61 +140,6 @@
         }
       ]
     }
-    </script>
-    
-
-    <!-- DevTools & Console Blocker -->
-    <script>
-      (function() {
-        // Skip protection on local development
-        var h = window.location.hostname;
-        if (h === 'localhost' || h === '127.0.0.1' || h === '' || h.startsWith('192.168.')) {
-          return;
-        }
-
-        // 1. Lock all console methods
-        var _consoleMethods = [
-          'log','warn','error','info','debug','trace','dir','table','dirxml',
-          'group','groupEnd','groupCollapsed','time','timeEnd','timeLog',
-          'count','countReset','assert','profile','profileEnd','clear','timeStamp'
-        ];
-        function lockConsole() {
-          var noop = function(){};
-          _consoleMethods.forEach(function(m) {
-            try { console[m] = noop; } catch(e) {}
-          });
-        }
-        lockConsole();
-        setInterval(lockConsole, 1000);
-
-        // 2. Disable right-click
-        document.addEventListener('contextmenu', function(e) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-        }, true);
-
-        // 3. Disable DevTools keyboard shortcuts
-        document.addEventListener('keydown', function(e) {
-          var key = e.key;
-          var blocked = (
-            key === 'F12' ||
-            (e.ctrlKey && e.shiftKey && ['I','i','J','j','C','c'].indexOf(key) !== -1) ||
-            (e.ctrlKey && (key === 'U' || key === 'u')) ||
-            (e.metaKey && e.altKey && ['I','i','J','j','C','c'].indexOf(key) !== -1) ||
-            (e.metaKey && (key === 'U' || key === 'u'))
-          );
-          if (blocked) {
-            e.preventDefault();
-            e.stopImmediatePropagation();
-          }
-        }, true);
-
-        // 4. Continuous debugger trap (makes DevTools unusable if opened)
-        setInterval(function() {
-          Function("debugger")();
-        }, 50);
-
-      })();
     </script>
   </head>
 

@@ -27,7 +27,9 @@ animekai_api_service/.venv/
 
 #env files
 .env
-.env.local
+.env.*
+!.env.example
+*.local
 
 # Editor directories and files
 .vscode/*
@@ -85,12 +87,25 @@ google-services.json
 
 # Secret / credential files
 secrets.json
+*secret*.json
 credentials.json
+*-credentials.json
+auth*.json
 *.pem
 *.p12
+*.p8
 *.key
 *.pfx
+*.jks
+*.keystore
+*.mobileprovision
 private_key*.json
+
+# Hosting & tool local state
+.vercel/
+.netlify/
+.wrangler/
+.render/
 
 # Runtime data files
 trackers.json

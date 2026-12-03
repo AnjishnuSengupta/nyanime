@@ -177,63 +177,118 @@ const rerankAnimeResults = (animes: AnimeData[], query?: string): AnimeData[] =>
 
 // ── Backend fetch helper ─────────────────────────────────────────────────
 
-async function browseFetch<T>(path: string): Promise<T> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15000); // 15s timeout for backend calls
+const BROWSE_STORAGE_PREFIX = 'nyanime:browse:v1:';
+const BROWSE_FRESH_MS = 10 * 60 * 1000;
+const BROWSE_STALE_MS = 24 * 60 * 60 * 1000;
+const inFlightBrowse = new Map<string, Promise<unknown>>();
 
+function readBrowseCache<T>(path: string): { data: T; fresh: boolean } | null {
   try {
-    const response = await fetch(`${BACKEND_URL}${path}`, {
-      signal: controller.signal,
-      headers: { Accept: 'application/json' },
-    });
-    clearTimeout(timeoutId);
+    const raw = localStorage.getItem(`${BROWSE_STORAGE_PREFIX}${path}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { ts?: number; data?: T };
+    if (!parsed || typeof parsed.ts !== 'number' || !parsed.data) return null;
+    const age = Date.now() - parsed.ts;
+    if (age > BROWSE_STALE_MS) return null;
+    return { data: parsed.data, fresh: age < BROWSE_FRESH_MS };
+  } catch {
+    return null;
+  }
+}
 
-    if (!response.ok) {
-      throw new Error(`Backend ${response.status}: ${path}`);
-    }
+function writeBrowseCache<T>(path: string, data: T) {
+  try {
+    localStorage.setItem(`${BROWSE_STORAGE_PREFIX}${path}`, JSON.stringify({ ts: Date.now(), data }));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
-    return await response.json();
-  } catch (err) {
-    clearTimeout(timeoutId);
-    console.warn(`[Fallback] Backend failed for ${path}, attempting direct Jikan fallback...`, err);
+async function fetchBrowseRemote<T>(path: string): Promise<T> {
+  const existing = inFlightBrowse.get(path);
+  if (existing) {
+    return existing as Promise<T>;
+  }
+
+  const task = (async () => {
+    const controller = new AbortController();
+    // Fail over quickly if Render backend is cold-starting
+    const timeoutId = setTimeout(() => controller.abort(), 4500);
 
     try {
-      // Very basic fallback map for the main browse routes
-      let jikanUrl = '';
-      if (path === '/api/browse/trending' || path === '/api/browse/trendy') {
-        jikanUrl = 'https://api.jikan.moe/v4/top/anime?filter=favorite&limit=25';
-      } else if (path === '/api/browse/popular') {
-        jikanUrl = 'https://api.jikan.moe/v4/top/anime?filter=bypopularity&limit=25';
-      } else if (path === '/api/browse/top') {
-        jikanUrl = 'https://api.jikan.moe/v4/top/anime?limit=25';
-      } else if (path === '/api/browse/seasonal') {
-        jikanUrl = 'https://api.jikan.moe/v4/seasons/now?limit=25';
-      } else if (path.startsWith('/api/browse/anime/')) {
-        const id = path.split('/').pop();
-        jikanUrl = `https://api.jikan.moe/v4/anime/${id}/full`;
-      } else if (path.startsWith('/api/browse/search?')) {
-        // Pass query through as best effort
-        const query = path.split('?')[1];
-        jikanUrl = `https://api.jikan.moe/v4/anime?${query}&sfw=true`;
+      const response = await fetch(`${BACKEND_URL}${path}`, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      clearTimeout(timeoutId);
+
+      if (!response.ok) {
+        throw new Error(`Backend ${response.status}: ${path}`);
       }
 
-      if (jikanUrl) {
-        const jikanRes = await fetch(jikanUrl);
-        if (jikanRes.ok) {
-          const jikanData = (await jikanRes.json()) as { data: JikanAnime | JikanAnime[] };
-          if (Array.isArray(jikanData.data)) {
-            return { data: jikanData.data.map(formatAnimeData) } as T;
-          }
-          return { data: formatAnimeData(jikanData.data) } as T;
-        }
+      const json = (await response.json()) as T;
+      if (path.startsWith('/api/browse/trending') || path.startsWith('/api/browse/popular') || path.startsWith('/api/browse/seasonal') || path.startsWith('/api/browse/top') || path.startsWith('/api/browse/trendy')) {
+        writeBrowseCache(path, json);
       }
-    } catch (fallbackErr) {
-       console.error("Jikan fallback also failed:", fallbackErr);
+      return json;
+    } catch (err) {
+      clearTimeout(timeoutId);
+      console.warn(`[Fallback] Backend failed for ${path}, attempting direct Jikan fallback...`, err);
+
+      try {
+        let jikanUrl = '';
+        if (path === '/api/browse/trending' || path === '/api/browse/trendy') {
+          jikanUrl = 'https://api.jikan.moe/v4/top/anime?filter=favorite&limit=25';
+        } else if (path === '/api/browse/popular') {
+          jikanUrl = 'https://api.jikan.moe/v4/top/anime?filter=bypopularity&limit=25';
+        } else if (path === '/api/browse/top') {
+          jikanUrl = 'https://api.jikan.moe/v4/top/anime?limit=25';
+        } else if (path === '/api/browse/seasonal') {
+          jikanUrl = 'https://api.jikan.moe/v4/seasons/now?limit=25';
+        } else if (path.startsWith('/api/browse/anime/')) {
+          const id = path.split('/').pop();
+          jikanUrl = `https://api.jikan.moe/v4/anime/${id}/full`;
+        } else if (path.startsWith('/api/browse/search?')) {
+          const query = path.split('?')[1];
+          jikanUrl = `https://api.jikan.moe/v4/anime?${query}&sfw=true`;
+        }
+
+        if (jikanUrl) {
+          const jikanRes = await fetch(jikanUrl);
+          if (jikanRes.ok) {
+            const jikanData = (await jikanRes.json()) as { data: JikanAnime | JikanAnime[] };
+            const formatted = Array.isArray(jikanData.data)
+              ? ({ data: jikanData.data.map(formatAnimeData) } as T)
+              : ({ data: formatAnimeData(jikanData.data) } as T);
+            if (path.startsWith('/api/browse/trending') || path.startsWith('/api/browse/popular') || path.startsWith('/api/browse/seasonal')) {
+              writeBrowseCache(path, formatted);
+            }
+            return formatted;
+          }
+        }
+      } catch (fallbackErr) {
+        console.error('Jikan fallback also failed:', fallbackErr);
+      }
+
+      throw err;
+    } finally {
+      inFlightBrowse.delete(path);
     }
-    
-    // If all else fails, throw original error
-    throw err;
+  })();
+
+  inFlightBrowse.set(path, task);
+  return task;
+}
+
+async function browseFetch<T>(path: string): Promise<T> {
+  const cached = readBrowseCache<T>(path);
+  if (cached) {
+    if (!cached.fresh) {
+      void fetchBrowseRemote<T>(path).catch(() => {});
+    }
+    return cached.data;
   }
+  return fetchBrowseRemote<T>(path);
 }
 
 // ── Genre ID map (kept for URL parameter construction) ───────────────────

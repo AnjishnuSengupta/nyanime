@@ -1,10 +1,13 @@
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef, useCallback } from 'react';
 import { Play, ChevronRight, Pause } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { useTrendingAnime, usePopularAnime, useTopAnime, useTrendyAnime, useSeasonalAnime } from '../hooks/useAnimeData';
+import { useTrendingAnime, usePopularAnime, useSeasonalAnime } from '../hooks/useAnimeData';
 import { AnimeData } from '../services/animeService';
-import { Liquid } from '@/components/canvasui/Liquid';
+
+const Liquid = lazy(() =>
+  import('@/components/canvasui/Liquid').then((m) => ({ default: m.Liquid }))
+);
 function useIsDesktopViewport(breakpointPx = 768): boolean {
   const [isDesktop, setIsDesktop] = useState(
     () => typeof window !== 'undefined' && window.innerWidth >= breakpointPx
@@ -22,15 +25,20 @@ function useIsDesktopViewport(breakpointPx = 768): boolean {
 
 const HeroSection = () => {
   const isDesktop = useIsDesktopViewport();
+  const [showLiquid, setShowLiquid] = useState(false);
   const { data: trendingAnime = [], isLoading: trendingLoading } = useTrendingAnime();
   const { data: popularAnime = [], isLoading: popularLoading } = usePopularAnime();
-  const { data: topAnime = [], isLoading: topLoading } = useTopAnime();
-  const { data: trendyAnime = [], isLoading: trendyLoading } = useTrendyAnime();
   const { data: seasonalAnime = [], isLoading: seasonalLoading } = useSeasonalAnime();
   const [currentSlide, setCurrentSlide] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const slideInterval = useRef<NodeJS.Timeout | null>(null);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    const timer = window.setTimeout(() => setShowLiquid(true), 250);
+    return () => window.clearTimeout(timer);
+  }, [isDesktop]);
 
   const getFeatureSlides = (): AnimeData[] => {
     const slides: AnimeData[] = [];
@@ -47,23 +55,18 @@ const HeroSection = () => {
       }
     };
 
-    // 2 from each category = 8 total, deduplicated across categories
-    addUnique(topAnime, 2);
-    addUnique(popularAnime, 2);
-    addUnique(seasonalAnime, 2);      // "this season" — airing filter already covers this
-    addUnique(trendyAnime, 2);
+    // Mix trending, popular, and seasonal anime without triggering redundant queries
+    addUnique(trendingAnime, 3);
+    addUnique(popularAnime, 3);
+    addUnique(seasonalAnime, 2);
 
-    // Fallback: if we didn't reach 8 slides because of duplicates or empty lists,
-    // grab more from any available category until we hit 8
     const fillRemaining = (pool: AnimeData[]) => {
       if (slides.length >= 8) return;
       addUnique(pool, 8 - slides.length);
     };
 
     fillRemaining(seasonalAnime);
-    fillRemaining(trendyAnime);
     fillRemaining(popularAnime);
-    fillRemaining(topAnime);
     fillRemaining(trendingAnime);
 
     if (slides.length === 0) {
@@ -112,7 +115,7 @@ const HeroSection = () => {
     navigate(`/anime/${id}`);
   };
 
-  const isLoading = trendingLoading && popularLoading && topLoading && trendyLoading && seasonalLoading;
+  const isLoading = trendingLoading && popularLoading && seasonalLoading;
   if (isLoading) {
     return (
       <section className="relative w-full h-[50vh] sm:h-[60vh] md:h-[70vh] lg:h-[80vh] bg-anime-darker flex items-center justify-center">
@@ -123,28 +126,45 @@ const HeroSection = () => {
 
   return (
     <section className="relative w-full h-[50vh] sm:h-[60vh] md:h-[70vh] lg:h-[80vh] overflow-hidden">
-      {isDesktop && (
+      {isDesktop && showLiquid && (
         <div className="absolute inset-0 z-0 opacity-40 pointer-events-none">
-          <Liquid className="w-full h-full" />
+          <Suspense fallback={null}>
+            <Liquid className="w-full h-full" />
+          </Suspense>
         </div>
       )}
 
       {/* Background Image Slider */}
       <div className="absolute inset-0 z-0">
-        {slides.map((slide, index) => (
-          <div
-            key={slide.id}
-            className={`absolute inset-0 transition-opacity duration-1000 ease-in-out transform-gpu will-change-opacity ${
-              index === currentSlide ? 'opacity-100' : 'opacity-0'
-            }`}
-            style={{
-              backgroundImage: `linear-gradient(to bottom, rgba(13, 13, 21, 0.5), rgba(13, 13, 21, 0.9)), url('${slide.image}')`,
-              backgroundSize: 'cover',
-              backgroundPosition: 'center',
-              WebkitTransform: 'translate3d(0,0,0)',
-            }}
-          />
-        ))}
+        {slides.map((slide, index) => {
+          const isCurrent = index === currentSlide;
+          const isNext = index === (currentSlide + 1) % slides.length;
+          if (!isCurrent && !isNext) return null;
+
+          return (
+            <div
+              key={slide.id}
+              className={`absolute inset-0 transition-opacity duration-700 ease-out transform-gpu ${
+                isCurrent ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              }`}
+            >
+              <img
+                src={slide.image}
+                alt={slide.title}
+                fetchPriority={isCurrent ? 'high' : 'low'}
+                loading={isCurrent ? 'eager' : 'lazy'}
+                decoding="async"
+                className="w-full h-full object-cover object-center"
+              />
+              <div
+                className="absolute inset-0"
+                style={{
+                  background: 'linear-gradient(to bottom, rgba(13, 13, 21, 0.5), rgba(13, 13, 21, 0.9))',
+                }}
+              />
+            </div>
+          );
+        })}
       </div>
 
       {/* Content */}

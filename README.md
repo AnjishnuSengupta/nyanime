@@ -399,12 +399,13 @@ nyanime/
 │   │   ├── VideoPlayer.tsx        # HLS.js + MP4 + WebTorrent player with keyboard shortcuts
 │   │   ├── AnimePlayer.tsx        # Playback orchestrator client + MegaPlay + subtitle merging
 │   │   ├── CommentsSection.tsx    # Threaded comments with replies
-│   │   ├── Header.tsx             # Nav bar with bell badge + random anime button
+│   │   ├── Header.tsx             # Nav bar with search, GitHub star pill, bell badge, and random button
+│   │   ├── GitHubStarButton.tsx   # Glassmorphism navbar GitHub button with live repo star count
 │   │   ├── InstallPrompt.tsx      # PWA install banner
 │   │   ├── RandomAnimeButton.tsx  # Shuffle/discover button
 │   │   └── ui/                    # shadcn/ui components
 │   ├── 📂 pages/
-│   │   ├── Index.tsx              # Homepage with GitHub Star CTA + browse sections
+│   │   ├── Index.tsx              # Homepage browse sections and footer
 │   │   ├── VideoPage.tsx          # Episode page — passes IDs and titles to AnimePlayer
 │   │   └── Notifications.tsx      # Airing countdown notifications
 │   ├── 📂 lib/

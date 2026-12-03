@@ -67,15 +67,13 @@ const ContinueWatching = () => {
         })
         .slice(0, 4);
 
-      // Fetch anime info for each history item
-      const progressItems: WatchProgressItem[] = [];
-      
-      for (const historyItem of sortedHistory) {
-        try {
-          const animeInfo = await fetchAnimeInfo(historyItem.animeId);
-          
-          if (animeInfo) {
-            progressItems.push({
+      // Fetch anime info for all recent history items concurrently
+      const settled = await Promise.all(
+        sortedHistory.map(async (historyItem): Promise<WatchProgressItem | null> => {
+          try {
+            const animeInfo = await fetchAnimeInfo(historyItem.animeId);
+            if (!animeInfo) return null;
+            return {
               id: historyItem.animeId,
               title: animeInfo.title,
               image: animeInfo.image,
@@ -84,18 +82,18 @@ const ContinueWatching = () => {
               progress: historyItem.progress,
               timestamp: historyItem.timestamp || 0,
               lastWatched: formatLastWatched(
-                historyItem.lastWatched instanceof Date 
-                  ? historyItem.lastWatched 
+                historyItem.lastWatched instanceof Date
+                  ? historyItem.lastWatched
                   : new Date(historyItem.lastWatched)
-              )
-            });
+              ),
+            };
+          } catch {
+            return null;
           }
-        } catch {
-          // Silently skip failed anime info fetches
-        }
-      }
+        })
+      );
 
-      setWatchProgress(progressItems);
+      setWatchProgress(settled.filter((item): item is WatchProgressItem => item !== null));
     } catch {
       toast({
         title: "Error loading history",

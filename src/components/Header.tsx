@@ -3,6 +3,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Menu, Bell, User, ChevronDown, LogOut, TrendingUp, Flame, Settings as SettingsIcon } from 'lucide-react';
 import SearchBar from './SearchBar';
+import GitHubStarButton from './GitHubStarButton';
 import RandomAnimeButton from './RandomAnimeButton';
 import { 
   DropdownMenu,
@@ -180,8 +181,9 @@ const Header = () => {
           </div>
           
           {/* Right Side */}
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center space-x-2 sm:space-x-3">
             <SearchBar />
+            <GitHubStarButton />
             <RandomAnimeButton />
             
             {isLoggedIn ? (

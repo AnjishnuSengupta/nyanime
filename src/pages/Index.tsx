@@ -14,7 +14,7 @@ import {
 import { CategorySkeleton, GridSkeleton, HeroSkeleton } from '../components/LoadingSkeletons';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { ChevronRight, Star } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { toast } from '@/hooks/use-toast';
 
 const GitHubIcon = ({ className }: { className?: string }) => (
@@ -378,34 +378,6 @@ const Index = () => {
                   Subscribe
                 </Button>
               </form>
-            </div>
-          </div>
-        </section>
-
-        {/* Open Source / GitHub CTA */}
-        <section className="pb-16 md:pb-20">
-          <div className="container mx-auto px-4 md:px-6">
-            <div className="max-w-4xl mx-auto glass-card rounded-2xl p-6 sm:p-8 flex flex-col sm:flex-row items-center justify-between gap-6 border border-white/10">
-              <div className="text-center sm:text-left">
-                <div className="inline-flex items-center gap-1.5 bg-anime-purple/20 px-3 py-1 rounded-full mb-3">
-                  <Star className="h-3.5 w-3.5 text-yellow-400 fill-yellow-400" />
-                  <span className="text-xs font-medium text-white">Open Source</span>
-                </div>
-                <h2 className="text-xl sm:text-2xl font-bold text-white mb-1.5">Enjoying NyAnime? Star us on GitHub</h2>
-                <p className="text-white/70 text-sm max-w-xl">
-                  NyAnime is free and open source. Give our repository a star on GitHub to support ongoing updates and new features.
-                </p>
-              </div>
-              <a
-                href="https://github.com/AnjishnuSengupta/nyanime"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-6 py-3 bg-anime-purple text-white text-sm sm:text-base font-medium rounded-full hover:bg-anime-purple/90 transition-colors shrink-0"
-              >
-                <GitHubIcon className="h-4 w-4" />
-                <span>Star us on GitHub</span>
-                <Star className="h-4 w-4 text-yellow-400 fill-yellow-400" />
-              </a>
             </div>
           </div>
         </section>

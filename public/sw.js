@@ -9,7 +9,7 @@
  * Cache naming uses a version stamp so stale caches are cleanly evicted on update.
  */
 
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v2';
 const STATIC_CACHE = `nyanime-static-${CACHE_VERSION}`;
 const SHELL_CACHE = `nyanime-shell-${CACHE_VERSION}`;
 
@@ -23,8 +23,14 @@ const NO_CACHE_PATTERNS = [
   /\/hls\//,
   /\.m3u8/,
   /\.ts(\?|$)/,
+  /\/__\/auth/,
   /graphql\.anilist\.co/,
   /api\.jikan\.moe/,
+  /identitytoolkit\.googleapis\.com/,
+  /securetoken\.googleapis\.com/,
+  /firestore\.googleapis\.com/,
+  /apis\.google\.com/,
+  /accounts\.google\.com/,
 ];
 
 function shouldSkipCache(url) {

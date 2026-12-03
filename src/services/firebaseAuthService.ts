@@ -119,36 +119,70 @@ const createUserDocument = async (firebaseUser: FirebaseUser, additionalData?: {
   }
 };
 
+const USER_CACHE_TTL_MS = 30_000;
+const userDataCache = new Map<string, { data: UserData; expiresAt: number }>();
+const inFlightUserFetches = new Map<string, Promise<UserData | null>>();
+
+const invalidateUserCache = (userId?: string) => {
+  if (userId) {
+    userDataCache.delete(userId);
+    inFlightUserFetches.delete(userId);
+  } else {
+    userDataCache.clear();
+    inFlightUserFetches.clear();
+  }
+};
+
 /**
- * Get user data from Firestore
+ * Get user data from Firestore (deduplicated & short-TTL cached to avoid N+1 card reads)
  */
 export const getUserData = async (userId: string): Promise<UserData | null> => {
-  try {
-    const userRef = doc(db, 'users', userId);
-    const userSnap = await getDoc(userRef);
-
-    if (!userSnap.exists()) {
-      return null;
-    }
-
-    const data = userSnap.data();
-    return {
-      id: userId,
-      username: data.username,
-      email: data.email,
-      avatar: data.avatar,
-      createdAt: data.createdAt?.toDate() || new Date(),
-      watchlist: data.watchlist || [],
-      history: data.history?.map((item: HistoryItem) => ({
-        ...item,
-        lastWatched: item.lastWatched instanceof Timestamp ? item.lastWatched.toDate() : item.lastWatched
-      })) || [],
-      favorites: data.favorites || []
-    };
-  } catch (error) {
-    console.error('Error getting user data:', error);
-    return null;
+  const cached = userDataCache.get(userId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
   }
+
+  const pending = inFlightUserFetches.get(userId);
+  if (pending) {
+    return pending;
+  }
+
+  const request = (async () => {
+    try {
+      const userRef = doc(db, 'users', userId);
+      const userSnap = await getDoc(userRef);
+
+      if (!userSnap.exists()) {
+        return null;
+      }
+
+      const data = userSnap.data();
+      const parsed: UserData = {
+        id: userId,
+        username: data.username,
+        email: data.email,
+        avatar: data.avatar,
+        createdAt: data.createdAt?.toDate() || new Date(),
+        watchlist: data.watchlist || [],
+        history: data.history?.map((item: HistoryItem) => ({
+          ...item,
+          lastWatched: item.lastWatched instanceof Timestamp ? item.lastWatched.toDate() : item.lastWatched
+        })) || [],
+        favorites: data.favorites || []
+      };
+
+      userDataCache.set(userId, { data: parsed, expiresAt: Date.now() + USER_CACHE_TTL_MS });
+      return parsed;
+    } catch (error) {
+      console.error('Error getting user data:', error);
+      return null;
+    } finally {
+      inFlightUserFetches.delete(userId);
+    }
+  })();
+
+  inFlightUserFetches.set(userId, request);
+  return request;
 };
 
 /**
@@ -176,6 +210,7 @@ export const registerUser = async (username: string, email: string, password: st
     const userData = await createUserDocument(firebaseUser, { username, avatar });
 
     // Store in localStorage for persistence
+    invalidateUserCache(userData.id);
     localStorage.setItem('userId', userData.id);
     localStorage.setItem('user', JSON.stringify(userData));
     
@@ -209,6 +244,7 @@ export const loginUser = async (email: string, password: string): Promise<UserDa
     const firebaseUser = userCredential.user;
 
     // Get or create user document
+    invalidateUserCache(firebaseUser.uid);
     const userData = await createUserDocument(firebaseUser);
 
     // Store in localStorage
@@ -242,6 +278,7 @@ export const signInWithGoogle = async (): Promise<UserData> => {
     const firebaseUser = result.user;
 
     // Get or create user document
+    invalidateUserCache(firebaseUser.uid);
     const userData = await createUserDocument(firebaseUser);
 
     // Store in localStorage
@@ -256,10 +293,14 @@ export const signInWithGoogle = async (): Promise<UserData> => {
     console.error('Google sign-in error:', error);
     
     const firebaseError = error as { code?: string; message?: string };
-    if (firebaseError.code === 'auth/popup-closed-by-user') {
+    if (firebaseError.code === 'auth/popup-closed-by-user' || firebaseError.code === 'auth/cancelled-popup-request') {
       throw new Error('Sign-in cancelled');
     } else if (firebaseError.code === 'auth/popup-blocked') {
       throw new Error('Popup blocked. Please allow popups for this site');
+    } else if (firebaseError.code === 'auth/unauthorized-domain') {
+      throw new Error('This domain is not authorized for Google Sign-In');
+    } else if (firebaseError.code === 'auth/account-exists-with-different-credential') {
+      throw new Error('An account already exists with this email using another sign-in method');
     }
     
     throw new Error(firebaseError.message || 'Google sign-in failed');
@@ -271,6 +312,7 @@ export const signInWithGoogle = async (): Promise<UserData> => {
  */
 export const logoutUser = async (): Promise<void> => {
   try {
+    invalidateUserCache();
     await signOut(auth);
     localStorage.removeItem('userId');
     localStorage.removeItem('user');
@@ -314,6 +356,7 @@ export const updateWatchlist = async (userId: string, animeId: number, action: '
     }
 
     await updateDoc(userRef, { watchlist: updatedWatchlist });
+    invalidateUserCache(userId);
 
     // Update localStorage
     const userData = await getUserData(userId);
@@ -378,6 +421,7 @@ export const updateHistory = async (
     }
 
     await updateDoc(userRef, { history: updatedHistory });
+    invalidateUserCache(userId);
 
     // Update localStorage
     const userData = await getUserData(userId);
@@ -406,6 +450,7 @@ export const removeFromHistory = async (userId: string, animeId: number): Promis
     const updatedHistory = currentHistory.filter((item: HistoryItem) => item.animeId !== animeId);
 
     await updateDoc(userRef, { history: updatedHistory });
+    invalidateUserCache(userId);
 
     // Update localStorage
     const userData = await getUserData(userId);
@@ -483,6 +528,7 @@ export const updateFavorites = async (userId: string, animeId: number, action: '
     }
 
     await updateDoc(userRef, { favorites: updatedFavorites });
+    invalidateUserCache(userId);
 
     // Update localStorage
     const userData = await getUserData(userId);
@@ -540,6 +586,7 @@ export const updateUserProfile = async (
 
     // Update Firestore
     await updateDoc(userRef, updates);
+    invalidateUserCache(userId);
 
     // Update localStorage
     const currentUser = getCurrentUser();

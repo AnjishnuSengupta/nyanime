@@ -127,15 +127,18 @@ const AnimeCard = ({
       aria-label={`View details for ${title}`}
     >
       {/* Background Image */}
-      <div 
-        className="w-full h-full"
-        style={{
-          aspectRatio: compact ? '16/10' : '2/3',
-          backgroundImage: `url(${image})`,
-          backgroundSize: 'cover',
-          backgroundPosition: 'top center',
-        }}
-      />
+      <div
+        className="w-full overflow-hidden bg-anime-gray/40"
+        style={{ aspectRatio: compact ? '16/10' : '2/3' }}
+      >
+        <img
+          src={image}
+          alt={title}
+          loading="lazy"
+          decoding="async"
+          className="w-full h-full object-cover object-top"
+        />
+      </div>
       
       {/* Progress bar (if progress exists) */}
       {progress !== undefined && progress > 0 && (

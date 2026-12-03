@@ -294,7 +294,8 @@ nyanime/
 │   │   ├── AnimePlayer.tsx      # Episode source loading + abort handling
 │   │   ├── VideoPlayer.tsx      # HLS.js player with 4-phase error recovery
 │   │   ├── CommentsSection.tsx  # Threaded comments with real-time Firestore sync
-│   │   ├── Header.tsx           # Nav bar, search, auth state
+│   │   ├── Header.tsx           # Nav bar, search, GitHub star badge, auth state
+│   │   ├── GitHubStarButton.tsx # Live-updating glassmorphism GitHub star pill
 │   │   ├── HeroSection.tsx      # Homepage hero with trending anime
 │   │   ├── ContinueWatching.tsx # Resume cards from Firebase history
 │   │   ├── CategoryRow.tsx      # Horizontal scrolling anime row

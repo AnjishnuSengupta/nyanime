@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/hooks/use-toast';
@@ -7,10 +7,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import Header from '../components/Header';
 import AnimeCard from '../components/AnimeCard';
 import AvatarSelector from '../components/AvatarSelector';
-import { UserIcon, Settings, LogOut, Edit2, PlayCircle, History, Heart } from 'lucide-react';
-import { getUserData, updateUserProfile } from '@/services/firebaseAuthService';
-import { fetchMultipleAnimeInfo } from '@/services/animeDataService';
+import { UserIcon, Settings, LogOut, Edit2, PlayCircle, History, Heart, X } from 'lucide-react';
+import { getUserData, updateUserProfile, removeFromHistory, logoutUser } from '@/services/firebaseAuthService';
+import { fetchMultipleAnimeInfo, getAnimeInfoWithFallback } from '@/services/animeDataService';
 import { SEO } from '@/lib/seo';
+
+type ProfileTab = 'watchlist' | 'history' | 'favorites';
+
+interface ProfileProps {
+  defaultTab?: ProfileTab;
+}
 
 interface UserProfile {
   id: string;
@@ -18,7 +24,7 @@ interface UserProfile {
   email: string;
   avatar?: string;
   watchlist: Array<{animeId: number, addedAt: Date}>;
-  history: Array<{animeId: number, episodeId: number, progress: number, timestamp: number, lastWatched: Date}>;
+  history: Array<{animeId: number, episodeId: number, progress: number, timestamp: number, lastWatched: Date, animeTitle?: string}>;
   favorites: Array<{animeId: number, addedAt: Date}>;
 }
 
@@ -33,7 +39,20 @@ interface AnimeCardProps {
   progress?: number;
 }
 
-const Profile = () => {
+const VALID_TABS: readonly ProfileTab[] = ['watchlist', 'history', 'favorites'];
+
+const resolveProfileTab = (tabParam: string | null, fallback: ProfileTab = 'watchlist'): ProfileTab => {
+  if (tabParam && VALID_TABS.includes(tabParam as ProfileTab)) {
+    return tabParam as ProfileTab;
+  }
+  return fallback;
+};
+
+const Profile = ({ defaultTab = 'watchlist' }: ProfileProps) => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState<ProfileTab>(() =>
+    resolveProfileTab(searchParams.get('tab'), defaultTab)
+  );
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editedUsername, setEditedUsername] = useState('');
@@ -44,6 +63,16 @@ const Profile = () => {
   const [isAvatarSelectorOpen, setIsAvatarSelectorOpen] = useState(false);
   const navigate = useNavigate();
   const { toast } = useToast();
+
+  useEffect(() => {
+    setActiveTab(resolveProfileTab(searchParams.get('tab'), defaultTab));
+  }, [searchParams, defaultTab]);
+
+  const handleTabChange = (value: string) => {
+    const nextTab = resolveProfileTab(value, defaultTab);
+    setActiveTab(nextTab);
+    setSearchParams({ tab: nextTab }, { replace: true });
+  };
 
   const loadUserProfile = async (userId: string) => {
     try {
@@ -62,15 +91,21 @@ const Profile = () => {
       setUser(profile);
       setEditedUsername(userData.username);
       
-      // Collect all unique anime IDs to fetch in parallel
+      // Collect all unique positive anime IDs to fetch in parallel
       const allAnimeIds = new Set<number>();
-      userData.watchlist.forEach(item => allAnimeIds.add(item.animeId));
-      userData.history.forEach(item => allAnimeIds.add(item.animeId));
-      userData.favorites.forEach(item => allAnimeIds.add(item.animeId));
+      userData.watchlist.forEach(item => {
+        if (Number(item.animeId) > 0) allAnimeIds.add(Number(item.animeId));
+      });
+      userData.history.forEach(item => {
+        if (Number(item.animeId) > 0) allAnimeIds.add(Number(item.animeId));
+      });
+      userData.favorites.forEach(item => {
+        if (Number(item.animeId) > 0) allAnimeIds.add(Number(item.animeId));
+      });
       
       // Fetch all anime info in one batch
       const uniqueIds = Array.from(allAnimeIds);
-      const allAnimeInfo = await fetchMultipleAnimeInfo(uniqueIds);
+      const allAnimeInfo = uniqueIds.length > 0 ? await fetchMultipleAnimeInfo(uniqueIds) : [];
       
       // Create a map for quick lookup
       const animeMap = new Map<number, NonNullable<typeof allAnimeInfo[0]>>();
@@ -83,7 +118,7 @@ const Profile = () => {
       // Build watchlist cards from map
       if (userData.watchlist.length > 0) {
         const watchlistCards = userData.watchlist
-          .map(item => animeMap.get(item.animeId))
+          .map(item => animeMap.get(Number(item.animeId)))
           .filter((info): info is NonNullable<typeof info> => info !== undefined)
           .map(info => ({
             id: info.malId,
@@ -95,13 +130,27 @@ const Profile = () => {
             episodes: info.totalEpisodes || 0
           }));
         setWatchlist(watchlistCards);
+      } else {
+        setWatchlist([]);
       }
       
-      // Build history cards from map
+      // Build history cards sorted by most recently watched
       if (userData.history.length > 0) {
-        const historyCards = userData.history
-          .map((historyItem, _index) => {
-            const info = animeMap.get(historyItem.animeId);
+        const sortedHistory = [...userData.history].sort((a, b) => {
+          const timeA = a.lastWatched instanceof Date ? a.lastWatched.getTime() : new Date(a.lastWatched).getTime();
+          const timeB = b.lastWatched instanceof Date ? b.lastWatched.getTime() : new Date(b.lastWatched).getTime();
+          return (Number.isFinite(timeB) ? timeB : 0) - (Number.isFinite(timeA) ? timeA : 0);
+        });
+
+        const historyCards = await Promise.all(
+          sortedHistory.map(async (historyItem) => {
+            const numericId = Number(historyItem.animeId);
+            if (!Number.isFinite(numericId) || numericId <= 0) return null;
+            const info =
+              animeMap.get(numericId) ||
+              (historyItem.animeTitle
+                ? await getAnimeInfoWithFallback(numericId, historyItem.animeTitle)
+                : null);
             if (!info) return null;
             return {
               id: info.malId,
@@ -114,14 +163,16 @@ const Profile = () => {
               progress: historyItem.progress || 0
             };
           })
-          .filter((card): card is NonNullable<typeof card> => card !== null);
-        setHistory(historyCards);
+        );
+        setHistory(historyCards.filter((card): card is NonNullable<typeof card> => card !== null));
+      } else {
+        setHistory([]);
       }
       
       // Build favorites cards from map
       if (userData.favorites.length > 0) {
         const favoritesCards = userData.favorites
-          .map(item => animeMap.get(item.animeId))
+          .map(item => animeMap.get(Number(item.animeId)))
           .filter((info): info is NonNullable<typeof info> => info !== undefined)
           .map(info => ({
             id: info.malId,
@@ -133,6 +184,8 @@ const Profile = () => {
             episodes: info.totalEpisodes || 0
           }));
         setFavorites(favoritesCards);
+      } else {
+        setFavorites([]);
       }
       
       setIsLoading(false);
@@ -155,12 +208,48 @@ const Profile = () => {
     }
 
     loadUserProfile(userId);
+
+    const handleHistorySync = () => {
+      loadUserProfile(userId);
+    };
+    window.addEventListener('watchHistoryUpdated', handleHistorySync);
+    return () => {
+      window.removeEventListener('watchHistoryUpdated', handleHistorySync);
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navigate, toast]);
 
-  const handleLogout = () => {
-    localStorage.removeItem('userId');
-    localStorage.removeItem('user');
+  const handleRemoveHistoryItem = async (animeId: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (!user) return;
+
+    setHistory(prev => prev.filter(item => Number(item.id) !== Number(animeId)));
+    try {
+      await removeFromHistory(user.id, animeId);
+      toast({
+        title: "Removed from history",
+        description: "Removed anime from your watch history.",
+      });
+    } catch (error) {
+      console.error('Error removing history item:', error);
+      await loadUserProfile(user.id);
+      toast({
+        title: "Error",
+        description: "Failed to remove item from history. Please try again.",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await logoutUser();
+    } catch {
+      localStorage.removeItem('userId');
+      localStorage.removeItem('user');
+      localStorage.removeItem('continueWatching');
+    }
     toast({
       title: "Logged out",
       description: "You have been successfully logged out",
@@ -344,7 +433,7 @@ const Profile = () => {
           </div>
         </div>
         
-        <Tabs defaultValue="watchlist" className="w-full">
+        <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
           <TabsList className="inline-flex w-full sm:w-auto backdrop-blur-md bg-white/5 border border-white/10 p-1 rounded-xl mb-8 h-auto flex-wrap sm:flex-nowrap justify-center gap-1">
             <TabsTrigger 
               value="watchlist" 
@@ -402,17 +491,27 @@ const Profile = () => {
             {history.length > 0 ? (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 md:gap-6">
                 {history.map((anime) => (
-                  <AnimeCard 
-                    key={anime.id}
-                    id={anime.id}
-                    title={anime.title}
-                    image={anime.image}
-                    category={anime.category}
-                    rating={anime.rating}
-                    year={anime.year}
-                    episodes={anime.episodes}
-                    progress={anime.progress}
-                  />
+                  <div key={anime.id} className="relative group">
+                    <AnimeCard 
+                      id={anime.id}
+                      title={anime.title}
+                      image={anime.image}
+                      category={anime.category}
+                      rating={anime.rating}
+                      year={anime.year}
+                      episodes={anime.episodes}
+                      progress={anime.progress}
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      aria-label={`Remove ${anime.title} from history`}
+                      onClick={(e) => handleRemoveHistoryItem(anime.id, e)}
+                      className="absolute top-2 right-2 z-20 h-7 w-7 p-0 rounded-full bg-red-500/85 hover:bg-red-500 text-white backdrop-blur-md shadow-md opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity duration-200"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 ))}
               </div>
             ) : (

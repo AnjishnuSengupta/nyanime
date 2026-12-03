@@ -86,8 +86,9 @@ const App = () => (
               <Route path="/forgot-password" element={<PageTransition><ForgotPassword /></PageTransition>} />
               <Route path="/reset-password" element={<PageTransition><ResetPassword /></PageTransition>} />
               <Route path="/profile" element={<PageTransition><Profile /></PageTransition>} />
+              <Route path="/watchlist" element={<PageTransition><Profile defaultTab="watchlist" /></PageTransition>} />
               <Route path="/settings" element={<PageTransition><Settings /></PageTransition>} />
-              <Route path="/history" element={<PageTransition><Profile /></PageTransition>} />
+              <Route path="/history" element={<PageTransition><Profile defaultTab="history" /></PageTransition>} />
               <Route path="/cli-login" element={<PageTransition><CliLogin /></PageTransition>} />
               <Route path="/notifications" element={<PageTransition><Notifications /></PageTransition>} />
               {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}

@@ -113,18 +113,26 @@ const ContinueWatching = () => {
   };
 
   useEffect(() => {
-    if (userId) {
-      (async () => {
-        await loadWatchHistory(userId);
-      })();
-    } else {
-      setIsLoading(false);
-    }
+    const syncHistory = () => {
+      if (userId) {
+        loadWatchHistory(userId);
+      } else {
+        setWatchProgress([]);
+        setIsLoading(false);
+      }
+    };
+
+    syncHistory();
+    window.addEventListener('watchHistoryUpdated', syncHistory);
+    return () => {
+      window.removeEventListener('watchHistoryUpdated', syncHistory);
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
 
   const handleRemoveItem = async (animeId: number, e: React.MouseEvent) => {
     e.stopPropagation();
+    e.preventDefault();
     
     if (!userId) {
       toast({
@@ -136,11 +144,11 @@ const ContinueWatching = () => {
     }
     
     try {
-      // Remove from Firebase history
-      await removeFromHistory(userId, animeId);
+      // Optimistically update local state immediately
+      setWatchProgress(prev => prev.filter(item => Number(item.id) !== Number(animeId)));
       
-      // Update local state
-      setWatchProgress(prev => prev.filter(item => item.id !== animeId));
+      // Remove from Firebase history & localStorage
+      await removeFromHistory(userId, animeId);
       
       toast({
         title: "Removed",
@@ -148,6 +156,8 @@ const ContinueWatching = () => {
       });
     } catch (error) {
       console.error('Error removing item:', error);
+      // Reload actual server history on failure
+      await loadWatchHistory(userId);
       toast({
         title: "Error",
         description: "Failed to remove item. Please try again.",
@@ -176,7 +186,7 @@ const ContinueWatching = () => {
             <h2 className="text-xl font-semibold text-white">Continue Watching</h2>
           </div>
           <button 
-            onClick={() => navigate('/history')}
+            onClick={() => navigate('/profile?tab=history')}
             className="text-sm text-anime-purple flex items-center hover:underline focus:outline-none"
           >
             See All <ChevronRight className="ml-1 w-4 h-4" />
@@ -217,13 +227,15 @@ const ContinueWatching = () => {
                 </div>
                 
                 {/* Remove Button (Top Right) */}
-                <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity duration-300">
+                <div className="absolute top-2 right-2 z-20 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-300">
                   <Button 
                     size="sm"
-                    className="h-7 w-7 p-0 rounded-full bg-red-500/80 hover:bg-red-500 backdrop-blur-md"
+                    type="button"
+                    aria-label={`Remove ${item.title} from history`}
+                    className="h-7 w-7 p-0 rounded-full bg-red-500/85 hover:bg-red-500 text-white backdrop-blur-md shadow-md"
                     onClick={(e) => handleRemoveItem(item.id, e)}
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3.5 w-3.5" />
                   </Button>
                 </div>
               </div>

@@ -31,6 +31,8 @@ interface HistoryItem {
   progress: number;
   timestamp: number;
   lastWatched: Date | Timestamp;
+  animeSlug?: string;
+  animeTitle?: string;
 }
 
 interface FavoriteItem {
@@ -54,6 +56,8 @@ export interface UserData {
     progress: number;
     timestamp: number;
     lastWatched: Date;
+    animeSlug?: string;
+    animeTitle?: string;
   }>;
   favorites: Array<{
     animeId: number;
@@ -377,9 +381,16 @@ export const updateHistory = async (
   animeId: number,
   episodeId: number,
   progress: number,
-  timestamp: number
+  timestamp: number,
+  animeTitle?: string,
+  animeSlug?: string
 ): Promise<void> => {
   try {
+    const targetId = Number(animeId);
+    if (!Number.isFinite(targetId) || targetId <= 0) {
+      return;
+    }
+
     const userRef = doc(db, 'users', userId);
     const userSnap = await getDoc(userRef);
 
@@ -387,47 +398,40 @@ export const updateHistory = async (
       throw new Error('User not found');
     }
 
-    const currentHistory = userSnap.data().history || [];
+    const currentHistory: HistoryItem[] = Array.isArray(userSnap.data().history) ? userSnap.data().history : [];
     
-    // Find existing entry for this ANIME (not anime+episode combo)
-    // This ensures we only have ONE entry per anime, not per episode
+    // Keep one entry per anime so episodes overwrite cleanly rather than duplicating cards
     const existingIndex = currentHistory.findIndex(
-      (item: HistoryItem) => item.animeId === animeId
+      (item: HistoryItem) => Number(item.animeId) === targetId
     );
 
-    let updatedHistory;
+    const existing = existingIndex >= 0 ? currentHistory[existingIndex] : undefined;
+    const entry: HistoryItem = {
+      animeId: targetId,
+      episodeId,
+      progress,
+      timestamp,
+      lastWatched: new Date(),
+      ...(animeSlug || existing?.animeSlug ? { animeSlug: animeSlug || existing?.animeSlug } : {}),
+      ...(animeTitle || existing?.animeTitle ? { animeTitle: animeTitle || existing?.animeTitle } : {}),
+    };
+
+    const updatedHistory = [...currentHistory];
     if (existingIndex >= 0) {
-      // Update existing entry with latest episode info
-      updatedHistory = [...currentHistory];
-      updatedHistory[existingIndex] = {
-        animeId,
-        episodeId,
-        progress,
-        timestamp,
-        lastWatched: new Date()
-      };
+      updatedHistory[existingIndex] = { ...existing, ...entry };
     } else {
-      // Add new entry
-      updatedHistory = [
-        ...currentHistory,
-        {
-          animeId,
-          episodeId,
-          progress,
-          timestamp,
-          lastWatched: new Date()
-        }
-      ];
+      updatedHistory.unshift(entry);
     }
 
     await updateDoc(userRef, { history: updatedHistory });
     invalidateUserCache(userId);
 
-    // Update localStorage
+    // Update localStorage and notify active views
     const userData = await getUserData(userId);
     if (userData) {
       localStorage.setItem('user', JSON.stringify(userData));
     }
+    window.dispatchEvent(new Event('watchHistoryUpdated'));
   } catch (error) {
     console.error('Error updating history:', error);
     throw error;
@@ -439,6 +443,7 @@ export const updateHistory = async (
  */
 export const removeFromHistory = async (userId: string, animeId: number): Promise<void> => {
   try {
+    const targetId = Number(animeId);
     const userRef = doc(db, 'users', userId);
     const userSnap = await getDoc(userRef);
 
@@ -446,17 +451,31 @@ export const removeFromHistory = async (userId: string, animeId: number): Promis
       throw new Error('User not found');
     }
 
-    const currentHistory = userSnap.data().history || [];
-    const updatedHistory = currentHistory.filter((item: HistoryItem) => item.animeId !== animeId);
+    const currentHistory: HistoryItem[] = Array.isArray(userSnap.data().history) ? userSnap.data().history : [];
+    const updatedHistory = currentHistory.filter((item: HistoryItem) => Number(item.animeId) !== targetId);
 
     await updateDoc(userRef, { history: updatedHistory });
     invalidateUserCache(userId);
 
-    // Update localStorage
+    // Keep cached Continue Watching list and user snapshot synchronized
+    try {
+      const cwRaw = localStorage.getItem('continueWatching');
+      if (cwRaw) {
+        const parsed = JSON.parse(cwRaw);
+        if (Array.isArray(parsed)) {
+          const filtered = parsed.filter((item: { id?: number | string }) => Number(item?.id) !== targetId);
+          localStorage.setItem('continueWatching', JSON.stringify(filtered));
+        }
+      }
+    } catch {
+      // Ignore malformed cache
+    }
+
     const userData = await getUserData(userId);
     if (userData) {
       localStorage.setItem('user', JSON.stringify(userData));
     }
+    window.dispatchEvent(new Event('watchHistoryUpdated'));
   } catch (error) {
     console.error('Error removing from history:', error);
     throw error;

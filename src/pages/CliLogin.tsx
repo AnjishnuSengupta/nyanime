@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { SEO } from '@/lib/seo';
 import { getCurrentUser, UserData } from '@/services/firebaseAuthService';
+import { auth } from '@/config/firebase';
 import { Terminal, CheckCircle, XCircle } from 'lucide-react';
 
 const CliLogin = () => {
@@ -12,6 +13,7 @@ const CliLogin = () => {
   const [errorMessage, setErrorMessage] = useState('');
   const { toast } = useToast();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   useEffect(() => {
     // Check if user is logged in
@@ -26,19 +28,40 @@ const CliLogin = () => {
     
     setStatus('authorizing');
     try {
-      // Send the token (uid) and username to the local CLI server
-      const response = await fetch('http://localhost:4000/callback', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          token: user.id,
-          username: user.username,
-        }),
+      const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
+      const requestedPort = searchParams.get('port');
+      const state = searchParams.get('state');
+      const candidatePorts = requestedPort && /^(8080|4000)$/.test(requestedPort)
+        ? [requestedPort]
+        : ['8080', '4000'];
+
+      const payload = JSON.stringify({
+        token: user.id,
+        ...(idToken ? { idToken } : {}),
+        ...(state ? { state } : {}),
+        username: user.username,
       });
 
-      if (!response.ok) {
+      let delivered = false;
+      for (const port of candidatePorts) {
+        try {
+          const response = await fetch(`http://localhost:${port}/callback`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: payload,
+          });
+          if (response.ok) {
+            delivered = true;
+            break;
+          }
+        } catch {
+          // Try next local loopback port
+        }
+      }
+
+      if (!delivered) {
         throw new Error('Failed to connect to CLI. Make sure the CLI is waiting for authorization.');
       }
 

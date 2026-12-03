@@ -148,7 +148,12 @@ const VideoPage = () => {
       const user = getCurrentUser();
       if (user) {
         const progress = Math.round((time / Math.max(1, duration)) * 100);
-        updateHistory(user.id, Number(id), currentEpisode, progress, Math.floor(time)).catch(console.error);
+        const runtime = anime as AnimeWithRuntimeFields | undefined;
+        const resolvedTitle =
+          anime?.title_english ||
+          (typeof runtime?.title === 'object' ? runtime.title?.english || runtime.title?.romaji : anime?.title) ||
+          undefined;
+        updateHistory(user.id, Number(id), currentEpisode, progress, Math.floor(time), resolvedTitle).catch(console.error);
       }
     }
   }, [id, currentEpisode]);

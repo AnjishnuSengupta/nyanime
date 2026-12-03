@@ -364,7 +364,7 @@ async function bufferStream(stream, limit = 25 * 1024 * 1024) { // 25MB default 
 // CORS headers for all responses
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.header('Access-Control-Allow-Headers', '*');
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
@@ -414,7 +414,7 @@ app.use(helmet({
       styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
       fontSrc: ["'self'", "data:", "https://fonts.gstatic.com"],
       imgSrc: ["'self'", "data:", "https:", "blob:"],
-      connectSrc: ["'self'", "https:", "http://localhost:4000", "http://127.0.0.1:4000", "wss:", "blob:"],
+      connectSrc: ["'self'", "https:", "http://localhost:4000", "http://127.0.0.1:4000", "http://localhost:8080", "http://127.0.0.1:8080", "wss:", "blob:"],
       frameSrc: ["'self'", "https://www.youtube.com", "https:"],
       mediaSrc: ["'self'", "https:", "blob:"],
       workerSrc: ["'self'", "blob:"],
@@ -2110,7 +2110,156 @@ async function resolveCliFirebaseUid(req) {
   return trimmed;
 }
 
-app.post('/api/cli/sync-watch', async (req, res) => {
+const CLI_ANILIST_CACHE = new Map();
+
+async function queryAniListSingle(query, variables) {
+  const cacheKey = `${query.slice(0, 40)}:${JSON.stringify(variables)}`;
+  const cached = CLI_ANILIST_CACHE.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 60 * 60 * 1000) {
+    return cached.data;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    const res = await fetch('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ query, variables }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const json = await res.json();
+    CLI_ANILIST_CACHE.set(cacheKey, { data: json?.data || null, ts: Date.now() });
+    return json?.data || null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveCliAnimeMetadata({ animeSlug, animeTitle, providedMalId }) {
+  let malId = parseInt(providedMalId, 10) || 0;
+  if (!Number.isSafeInteger(malId) || malId < 0) malId = 0;
+
+  let resolvedSlug = typeof animeSlug === 'string' ? animeSlug.trim() : '';
+  let resolvedTitle = typeof animeTitle === 'string' ? animeTitle.trim() : '';
+
+  if (malId > 0) {
+    const meta = await resolveAnimeMetadata(malId, { malId, titleEn: resolvedTitle }).catch(() => null);
+    if (!resolvedSlug) {
+      resolvedSlug = meta?.anilistId ? `anilist::${meta.anilistId}` : `mal::${malId}`;
+    }
+    if (!resolvedTitle) {
+      resolvedTitle = meta?.titles?.english || meta?.titles?.romaji || '';
+    }
+    return { malId, animeSlug: resolvedSlug, animeTitle: resolvedTitle };
+  }
+
+  const anilistMatch = resolvedSlug.match(/^anilist::(\d+)$/i) || resolvedSlug.match(/^(\d+)$/);
+  if (anilistMatch) {
+    const anilistId = parseInt(anilistMatch[1], 10);
+    if (anilistId > 0) {
+      const data = await queryAniListSingle(
+        'query ($id: Int) { Media(id: $id, type: ANIME) { id idMal title { english romaji } } }',
+        { id: anilistId }
+      );
+      const media = data?.Media;
+      if (media?.idMal) {
+        return {
+          malId: media.idMal,
+          animeSlug: `anilist::${media.id || anilistId}`,
+          animeTitle: resolvedTitle || media.title?.english || media.title?.romaji || '',
+        };
+      }
+    }
+  }
+
+  const malMatch = resolvedSlug.match(/^mal::(\d+)$/i);
+  if (malMatch) {
+    const parsedMal = parseInt(malMatch[1], 10);
+    if (parsedMal > 0) {
+      return { malId: parsedMal, animeSlug: `mal::${parsedMal}`, animeTitle: resolvedTitle };
+    }
+  }
+
+  if (resolvedTitle) {
+    const data = await queryAniListSingle(
+      'query ($q: String) { Page(perPage: 1) { media(search: $q, type: ANIME, sort: SEARCH_MATCH) { id idMal title { english romaji } } } }',
+      { q: resolvedTitle }
+    );
+    const media = data?.Page?.media?.[0];
+    if (media?.idMal) {
+      return {
+        malId: media.idMal,
+        animeSlug: resolvedSlug || (media.id ? `anilist::${media.id}` : `mal::${media.idMal}`),
+        animeTitle: resolvedTitle || media.title?.english || media.title?.romaji || '',
+      };
+    }
+  }
+
+  return { malId: 0, animeSlug: resolvedSlug, animeTitle: resolvedTitle };
+}
+
+async function ensureCliUserDoc(db, firebaseUid) {
+  const userRef = db.collection('users').doc(firebaseUid);
+  const userDoc = await userRef.get();
+  if (userDoc.exists) {
+    return { userRef, userDoc };
+  }
+
+  // CLI FirebaseUI sign-ins can create a Firebase Auth user before the web app ever creates users/{uid}.
+  const authRecord = await admin.auth().getUser(firebaseUid);
+  const fallbackName = authRecord.displayName || authRecord.email?.split('@')[0] || 'AnimeFan';
+  const initialDoc = {
+    id: firebaseUid,
+    username: fallbackName,
+    email: authRecord.email || '',
+    avatar: authRecord.photoURL || null,
+    createdAt: new Date(),
+    watchlist: [],
+    history: [],
+    favorites: [],
+  };
+  await userRef.set(initialDoc, { merge: true });
+  return { userRef, userDoc: await userRef.get() };
+}
+
+app.get('/api/cli/me', async (req, res) => {
+  try {
+    let firebaseUid;
+    try {
+      firebaseUid = await resolveCliFirebaseUid(req);
+    } catch {
+      return res.status(401).json({ valid: false, error: 'Invalid authentication token' });
+    }
+
+    if (!firebaseUid) {
+      return res.status(401).json({ valid: false, error: 'Missing or invalid authentication credentials' });
+    }
+
+    const db = getDb();
+    let userDoc;
+    try {
+      ({ userDoc } = await ensureCliUserDoc(db, firebaseUid));
+    } catch {
+      return res.status(404).json({ valid: false, error: 'User not found' });
+    }
+
+    const data = userDoc.data() || {};
+    return res.json({
+      valid: true,
+      uid: firebaseUid,
+      username: data.username || data.displayName || data.email?.split('@')[0] || 'User',
+      photoUrl: data.avatar || data.photoURL || null,
+    });
+  } catch (error) {
+    console.error('[cli-me] Error:', error);
+    return res.status(500).json({ valid: false, error: 'Internal server error' });
+  }
+});
+
+async function handleCliSyncWatch(req, res) {
   try {
     let firebaseUid;
     try {
@@ -2122,77 +2271,97 @@ app.post('/api/cli/sync-watch', async (req, res) => {
     if (!firebaseUid) {
       return res.status(401).json({ error: 'Missing or invalid authentication credentials' });
     }
-    
-    const { animeSlug, animeTitle, episodeNum, malId: providedMalId } = req.body || {};
-    
+
+    const {
+      animeSlug,
+      animeTitle,
+      episodeNum,
+      malId: providedMalId,
+      category,
+      watchTime,
+      duration,
+      totalEpisodes,
+      progress: providedProgress,
+    } = req.body || {};
+
     if (typeof animeSlug !== 'string' || typeof animeTitle !== 'string' || !animeSlug.trim() || !animeTitle.trim()) {
       return res.status(400).json({ error: 'Missing required fields: animeSlug, animeTitle' });
     }
     if (animeSlug.length > 300 || animeTitle.length > 300) {
       return res.status(400).json({ error: 'Field length exceeds maximum allowed' });
     }
-    
-    console.log(`[cli-sync] Syncing for user ${firebaseUid}: ${animeTitle.trim()} (${animeSlug.trim()}), ep=${episodeNum}`);
-    
-    let malId = parseInt(providedMalId, 10) || 0;
-    if (!Number.isSafeInteger(malId) || malId < 0) malId = 0;
-    
+
+    const resolvedMeta = await resolveCliAnimeMetadata({
+      animeSlug,
+      animeTitle,
+      providedMalId,
+    });
+
+    console.log(`[cli-sync] Syncing for user ${firebaseUid}: ${resolvedMeta.animeTitle} (${resolvedMeta.animeSlug}), ep=${episodeNum}, malId=${resolvedMeta.malId}`);
+
     const db = getDb();
-    const userRef = db.collection('users').doc(firebaseUid);
-    const userDoc = await userRef.get();
-    
-    if (!userDoc.exists) {
+    let userRef;
+    let userDoc;
+    try {
+      ({ userRef, userDoc } = await ensureCliUserDoc(db, firebaseUid));
+    } catch {
       return res.status(404).json({ error: 'User not found' });
     }
-    
-    const userData = userDoc.data();
+
+    const userData = userDoc.data() || {};
     let history = Array.isArray(userData.history) ? userData.history : [];
-    
-    // Use malId as animeId, episodeNum as episodeId (same format as website)
-    const animeId = malId;
+
+    const animeId = resolvedMeta.malId;
     const parsedEp = parseInt(episodeNum, 10);
     const episodeId = (Number.isSafeInteger(parsedEp) && parsedEp > 0) ? parsedEp : 1;
-    
-    // Find existing entry for this anime (by animeId/malId)
-    const existingIndex = history.findIndex(item => item.animeId === animeId);
-    
+    const parsedWatchTime = Math.max(0, Math.floor(Number(watchTime) || 0));
+    const parsedDuration = Math.max(0, Math.floor(Number(duration) || 0));
+    const parsedTotalEps = Math.max(0, Math.floor(Number(totalEpisodes) || 0));
+    const computedProgress = parsedDuration > 0
+      ? Math.min(100, Math.round((parsedWatchTime / parsedDuration) * 100))
+      : Math.max(0, Math.min(100, Math.round(Number(providedProgress) || 0)));
+
+    const existingIndex = history.findIndex((item) => {
+      if (animeId > 0 && Number(item.animeId) === animeId) return true;
+      return resolvedMeta.animeSlug && item.animeSlug === resolvedMeta.animeSlug;
+    });
+
     const now = new Date();
     const newEntry = {
       animeId,
       episodeId,
-      progress: 0, // CLI doesn't track exact progress
-      timestamp: Math.floor(now.getTime() / 1000),
+      progress: computedProgress,
+      timestamp: parsedWatchTime,
+      watchTime: parsedWatchTime,
+      duration: parsedDuration,
+      totalEpisodes: parsedTotalEps,
+      category: category === 'dub' ? 'dub' : 'sub',
       lastWatched: now,
-      // Add slug for CLI compatibility
-      animeSlug: animeSlug.trim(),
-      animeTitle: animeTitle.trim()
+      animeSlug: resolvedMeta.animeSlug,
+      animeTitle: resolvedMeta.animeTitle,
     };
-    
+
     if (existingIndex >= 0) {
-      // Update existing - keep animeSlug if we have it, update episode
-      history[existingIndex] = {
-        ...history[existingIndex],
-        ...newEntry
-      };
+      const existing = history[existingIndex];
+      history.splice(existingIndex, 1);
+      history.unshift({ ...existing, ...newEntry });
     } else {
-      // Add new entry at the front
       history.unshift(newEntry);
     }
-    
-    // Keep only last 100 entries
+
     history = history.slice(0, 100);
-    
-    // Update user document
     await userRef.update({ history });
-    
-    console.log(`[cli-sync] Successfully synced: ${animeTitle.trim()} ep ${episodeId} (malId: ${malId})`);
-    res.json({ success: true, message: 'Watch history synced', malId });
-    
+
+    console.log(`[cli-sync] Successfully synced: ${resolvedMeta.animeTitle} ep ${episodeId} (malId: ${animeId})`);
+    return res.json({ success: true, message: 'Watch history synced', malId: animeId, animeSlug: resolvedMeta.animeSlug });
   } catch (error) {
     console.error('[cli-sync] Error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return res.status(500).json({ error: 'Internal server error' });
   }
-});
+}
+
+app.post('/api/cli/sync-watch', handleCliSyncWatch);
+app.post('/api/cli/history', handleCliSyncWatch);
 
 /* Server-side torrent streaming (WebTorrent over native TCP) */
 
@@ -3065,40 +3234,117 @@ app.get('/api/cli/history', async (req, res) => {
     if (!firebaseUid) {
       return res.status(401).json({ error: 'Missing or invalid authentication credentials' });
     }
-    
+
+    const db = getDb();
+    let userDoc;
+    try {
+      ({ userDoc } = await ensureCliUserDoc(db, firebaseUid));
+    } catch {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const userData = userDoc.data() || {};
+    const rawHistory = Array.isArray(userData.history) ? [...userData.history] : [];
+
+    rawHistory.sort((a, b) => {
+      const dateA = a.lastWatched?.toDate ? a.lastWatched.toDate() : new Date(a.lastWatched || (a.timestamp || 0) * 1000);
+      const dateB = b.lastWatched?.toDate ? b.lastWatched.toDate() : new Date(b.lastWatched || (b.timestamp || 0) * 1000);
+      return dateB - dateA;
+    });
+
+    const history = await Promise.all(
+      rawHistory.slice(0, 50).map(async (item) => {
+        const lastWatchedDate = item.lastWatched?.toDate
+          ? item.lastWatched.toDate()
+          : new Date(item.lastWatched || Date.now());
+        const lastWatchedMs = Number.isFinite(lastWatchedDate.getTime()) ? lastWatchedDate.getTime() : Date.now();
+        const numericId = Number(item.animeId) || 0;
+
+        let animeSlug = typeof item.animeSlug === 'string' ? item.animeSlug.trim() : '';
+        let animeTitle = typeof item.animeTitle === 'string' ? item.animeTitle.trim() : '';
+        let totalEpisodes = Number(item.totalEpisodes) || 0;
+
+        if (numericId > 0 && (!animeSlug || !animeTitle)) {
+          const meta = await resolveAnimeMetadata(numericId, { malId: numericId }).catch(() => null);
+          if (meta) {
+            if (!animeSlug) {
+              animeSlug = meta.anilistId ? `anilist::${meta.anilistId}` : `mal::${numericId}`;
+            }
+            if (!animeTitle) {
+              animeTitle = meta.titles?.english || meta.titles?.romaji || `Anime #${numericId}`;
+            }
+            if (!totalEpisodes && meta.episodeCount) {
+              totalEpisodes = meta.episodeCount;
+            }
+          }
+        }
+
+        if (!animeSlug && numericId > 0) {
+          animeSlug = `mal::${numericId}`;
+        }
+
+        return {
+          animeId: numericId,
+          animeSlug,
+          animeTitle,
+          episodeNum: Number(item.episodeId) || 1,
+          category: item.category === 'dub' ? 'dub' : 'sub',
+          progress: Number(item.progress) || 0,
+          watchTime: Number(item.watchTime ?? item.timestamp) || 0,
+          duration: Number(item.duration) || 0,
+          totalEpisodes,
+          timestamp: lastWatchedMs,
+          lastWatched: new Date(lastWatchedMs).toISOString(),
+        };
+      })
+    );
+
+    return res.json({ success: true, history });
+  } catch (error) {
+    console.error('[cli-history] Error:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.delete('/api/cli/history/:animeId', async (req, res) => {
+  try {
+    let firebaseUid;
+    try {
+      firebaseUid = await resolveCliFirebaseUid(req);
+    } catch {
+      return res.status(401).json({ error: 'Invalid authentication token' });
+    }
+
+    if (!firebaseUid) {
+      return res.status(401).json({ error: 'Missing or invalid authentication credentials' });
+    }
+
+    const rawTarget = String(req.params.animeId || '').trim();
+    const numericTarget = Number(rawTarget);
     const db = getDb();
     const userRef = db.collection('users').doc(firebaseUid);
     const userDoc = await userRef.get();
-    
+
     if (!userDoc.exists) {
       return res.status(404).json({ error: 'User not found' });
     }
-    
-    const userData = userDoc.data();
-    let history = Array.isArray(userData.history) ? userData.history : [];
-    
-    // Sort by lastWatched, most recent first
-    history.sort((a, b) => {
-      const dateA = a.lastWatched?.toDate ? a.lastWatched.toDate() : new Date(a.lastWatched || a.timestamp * 1000 || 0);
-      const dateB = b.lastWatched?.toDate ? b.lastWatched.toDate() : new Date(b.lastWatched || b.timestamp * 1000 || 0);
-      return dateB - dateA;
+
+    const currentHistory = Array.isArray(userDoc.data()?.history) ? userDoc.data().history : [];
+    const filtered = currentHistory.filter((item) => {
+      if (Number.isFinite(numericTarget) && numericTarget > 0 && Number(item.animeId) === numericTarget) {
+        return false;
+      }
+      if (rawTarget && item.animeSlug === rawTarget) {
+        return false;
+      }
+      return true;
     });
-    
-    // Convert to CLI-friendly format
-    history = history.map(item => ({
-      animeId: item.animeId,
-      animeSlug: item.animeSlug || '',
-      animeTitle: item.animeTitle || '',
-      episodeNum: item.episodeId,
-      progress: item.progress || 0,
-      lastWatched: item.lastWatched?.toDate ? item.lastWatched.toDate().toISOString() : item.lastWatched
-    }));
-    
-    res.json({ success: true, history });
-    
+
+    await userRef.update({ history: filtered });
+    return res.json({ success: true });
   } catch (error) {
-    console.error('[cli-history] Error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    console.error('[cli-history-delete] Error:', error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 

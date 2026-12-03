@@ -211,10 +211,10 @@ const Header = () => {
                       <User className="mr-2 h-4 w-4" />
                       <span>Profile</span>
                     </DropdownMenuItem>
-                    <DropdownMenuItem className="focus:bg-white/10 cursor-pointer" onClick={() => navigate('/profile')}>
+                    <DropdownMenuItem className="focus:bg-white/10 cursor-pointer" onClick={() => navigate('/profile?tab=watchlist')}>
                       <span>Watchlist</span>
                     </DropdownMenuItem>
-                    <DropdownMenuItem className="focus:bg-white/10 cursor-pointer" onClick={() => navigate('/profile')}>
+                    <DropdownMenuItem className="focus:bg-white/10 cursor-pointer" onClick={() => navigate('/profile?tab=history')}>
                       <span>History</span>
                     </DropdownMenuItem>
                     <DropdownMenuItem className="focus:bg-white/10 cursor-pointer" onClick={() => { navigate('/settings'); }}>
@@ -285,6 +285,12 @@ const Header = () => {
                 <>
                   <Link to="/profile" className="text-white flex items-center py-2 hover:text-anime-purple">
                     <User className="h-5 w-5 mr-2" /> Profile
+                  </Link>
+                  <Link to="/profile?tab=watchlist" className="text-white flex items-center py-2 hover:text-anime-purple pl-7 text-sm text-white/80">
+                    Watchlist
+                  </Link>
+                  <Link to="/profile?tab=history" className="text-white flex items-center py-2 hover:text-anime-purple pl-7 text-sm text-white/80">
+                    History
                   </Link>
                   <button 
                     onClick={handleLogout} 

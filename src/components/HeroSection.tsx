@@ -4,11 +4,24 @@ import { useNavigate } from 'react-router-dom';
 import { useTrendingAnime, usePopularAnime, useSeasonalAnime } from '../hooks/useAnimeData';
 import { AnimeData } from '../services/animeService';
 import { HeroSkeleton } from './LoadingSkeletons';
+import { handleImageLoadError, reportContentBlocked } from '@/lib/mediaFallback';
 
 const HeroSection = () => {
-  const { data: trendingAnime = [], isLoading: trendingLoading } = useTrendingAnime();
-  const { data: popularAnime = [], isLoading: popularLoading } = usePopularAnime();
-  const { data: seasonalAnime = [], isLoading: seasonalLoading } = useSeasonalAnime();
+  const {
+    data: trendingAnime = [],
+    isLoading: trendingLoading,
+    refetch: refetchTrending,
+  } = useTrendingAnime();
+  const {
+    data: popularAnime = [],
+    isLoading: popularLoading,
+    refetch: refetchPopular,
+  } = usePopularAnime();
+  const {
+    data: seasonalAnime = [],
+    isLoading: seasonalLoading,
+    refetch: refetchSeasonal,
+  } = useSeasonalAnime();
   const [currentSlide, setCurrentSlide] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const slideInterval = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -78,9 +91,55 @@ const HeroSection = () => {
     setIsPaused((prev) => !prev);
   };
 
-  const isLoading = trendingLoading && popularLoading && seasonalLoading;
-  if (isLoading || slides.length === 0) {
+  const isAnyLoading = trendingLoading || popularLoading || seasonalLoading;
+
+  useEffect(() => {
+    if (!isAnyLoading && slides.length === 0) {
+      reportContentBlocked('catalog');
+    }
+  }, [isAnyLoading, slides.length]);
+
+  if (isAnyLoading && slides.length === 0) {
     return <HeroSkeleton />;
+  }
+
+  if (slides.length === 0) {
+    return (
+      <section className="relative w-full min-h-[380px] sm:min-h-[440px] flex items-center justify-center overflow-hidden bg-[#090910] pt-24 pb-12">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,rgba(139,92,246,0.18),transparent_55%),radial-gradient(ellipse_at_bottom_right,rgba(14,165,233,0.12),transparent_55%)]"
+        />
+        <div className="relative z-10 max-w-xl mx-auto px-6 text-center space-y-4">
+          <h1 className="text-2xl sm:text-4xl font-bold text-white tracking-tight">
+            Featured anime is taking a moment to load
+          </h1>
+          <p className="text-sm sm:text-base text-white/70">
+            Our catalog backend may be waking up. Tap retry or explore the anime catalog directly.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                refetchTrending();
+                refetchPopular();
+                refetchSeasonal();
+              }}
+              className="inline-flex items-center px-5 py-2.5 bg-anime-purple text-white text-sm font-semibold rounded-full hover:bg-anime-purple/90 transition-colors"
+            >
+              Retry Loading
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/anime')}
+              className="inline-flex items-center px-5 py-2.5 bg-white/10 border border-white/15 text-white text-sm font-medium rounded-full hover:bg-white/15 transition-colors"
+            >
+              Browse Catalog <ChevronRight className="h-4 w-4 ml-1" />
+            </button>
+          </div>
+        </div>
+      </section>
+    );
   }
 
   const activeIndex = currentSlide % slides.length;
@@ -114,6 +173,7 @@ const HeroSection = () => {
                 fetchPriority={isCurrent ? 'high' : 'low'}
                 loading={isCurrent ? 'eager' : 'lazy'}
                 decoding="async"
+                onError={(e) => handleImageLoadError(e.currentTarget, slide.image)}
                 className="w-full h-full object-cover object-center"
               />
               <div

@@ -3,8 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { Shuffle, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/hooks/use-toast';
+import { getBackendUrl } from '@/lib/apiConfig';
 
-const BASE_URL = import.meta.env.VITE_API_URL || '';
+const BASE_URL = getBackendUrl();
 
 /**
  * RandomAnimeButton

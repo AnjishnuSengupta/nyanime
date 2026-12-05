@@ -65,28 +65,77 @@ export const fetchAnimeInfo = async (malId: number): Promise<AnimeBasicInfo | nu
     
     return animeInfo;
   } catch (error) {
-    console.warn(`[Fallback] Error fetching anime info from backend for MAL ID ${malId}, attempting Jikan fallback:`, error);
+    console.warn(`[Fallback] Error fetching anime info from backend for MAL ID ${malId}, attempting Jikan/AniList fallback:`, error);
     try {
-      const jikanRes = await fetch(`https://api.jikan.moe/v4/anime/${malId}/full`);
+      const jikanRes = await fetch(`https://api.jikan.moe/v4/anime/${malId}/full`, {
+        signal: AbortSignal.timeout(7000),
+      });
       if (jikanRes.ok) {
         const jikanData = (await jikanRes.json()) as { data?: JikanAnimeDetail };
         const anime = jikanData.data;
-        if (!anime) return null;
-        const animeInfo: AnimeBasicInfo = {
-          id: String(anime.mal_id),
-          malId: Number(anime.mal_id),
-          title: anime.title || anime.title_english || 'Unknown Anime',
-          image: anime.images?.jpg?.large_image_url || anime.images?.jpg?.image_url || '/placeholder.svg',
-          totalEpisodes: anime.episodes || 0,
-          status: anime.status,
-          genres: anime.genres ? anime.genres.map((g) => g.name) : [],
-          releaseYear: anime.year ? String(anime.year) : 'Unknown',
-        };
-        animeCache.set(malId, animeInfo);
-        return animeInfo;
+        if (anime) {
+          const animeInfo: AnimeBasicInfo = {
+            id: String(anime.mal_id),
+            malId: Number(anime.mal_id),
+            title: anime.title || anime.title_english || 'Unknown Anime',
+            image: anime.images?.jpg?.large_image_url || anime.images?.jpg?.image_url || '/placeholder.svg',
+            totalEpisodes: anime.episodes || 0,
+            status: anime.status,
+            genres: anime.genres ? anime.genres.map((g) => g.name) : [],
+            releaseYear: anime.year ? String(anime.year) : 'Unknown',
+          };
+          animeCache.set(malId, animeInfo);
+          return animeInfo;
+        }
       }
     } catch (fallbackErr) {
-      console.error(`Jikan fallback failed for MAL ID ${malId}:`, fallbackErr);
+      console.warn(`Jikan fallback failed for MAL ID ${malId}, trying AniList:`, fallbackErr);
+    }
+
+    try {
+      const alRes = await fetch('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          query: `query($id: Int) { Media(idMal: $id, type: ANIME) { id idMal title { english romaji } coverImage { large } episodes status genres seasonYear } }`,
+          variables: { id: malId },
+        }),
+        signal: AbortSignal.timeout(7000),
+      });
+      if (alRes.ok) {
+        const alJson = (await alRes.json()) as {
+          data?: {
+            Media?: {
+              id: number;
+              idMal?: number;
+              title?: { english?: string; romaji?: string };
+              coverImage?: { large?: string };
+              episodes?: number;
+              status?: string;
+              genres?: string[];
+              seasonYear?: number;
+            };
+          };
+        };
+        const media = alJson?.data?.Media;
+        if (media) {
+          const resolvedMalId = Number(media.idMal || malId);
+          const animeInfo: AnimeBasicInfo = {
+            id: String(resolvedMalId),
+            malId: resolvedMalId,
+            title: media.title?.english || media.title?.romaji || 'Unknown Anime',
+            image: media.coverImage?.large || '/placeholder.svg',
+            totalEpisodes: media.episodes || 0,
+            status: media.status || 'Unknown',
+            genres: media.genres || [],
+            releaseYear: media.seasonYear ? String(media.seasonYear) : 'Unknown',
+          };
+          animeCache.set(malId, animeInfo);
+          return animeInfo;
+        }
+      }
+    } catch (alErr) {
+      console.error(`AniList fallback failed for MAL ID ${malId}:`, alErr);
     }
     return null;
   }

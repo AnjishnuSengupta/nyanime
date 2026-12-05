@@ -509,11 +509,11 @@ async function jikanFetch(path) {
   return withRetry(async () => {
     const r = await fetch(`${JIKAN_BASE_URL}/${path}`, {
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(4500),
     });
     if (!r.ok) throw new Error(`Jikan ${r.status}: ${path}`);
     return r.json();
-  }, { retries: 2, delay: 800, label: `jikanBrowse ${path}` });
+  }, { retries: 1, delay: 600, label: `jikanBrowse ${path}` });
 }
 
 // ── AniList GraphQL helper ───────────────────────────────────────────────

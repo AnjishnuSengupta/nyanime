@@ -9,6 +9,7 @@ import Index from "./pages/Index";
 import NetworkStatus from "./components/NetworkStatus";
 import InstallPrompt from "./components/InstallPrompt";
 import EpisodeReleaseNotifier from "./components/EpisodeReleaseNotifier";
+import ShieldNoticeModal from "./components/ShieldNoticeModal";
 import { HelmetProvider } from "react-helmet-async";
 
 const AnimeDetails = lazy(() => import("./pages/AnimeDetails"));
@@ -74,6 +75,7 @@ const App = () => (
         <NetworkStatus />
         <InstallPrompt />
         <EpisodeReleaseNotifier />
+        <ShieldNoticeModal />
         <BrowserRouter>
           <Suspense fallback={<PageLoader />}>
             <Routes>

@@ -4,6 +4,7 @@ import { Play, Star, Calendar, Clock, List, Heart } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from '@/hooks/use-toast';
 import { updateFavorites, getUserData } from '@/services/firebaseAuthService';
+import { handleImageLoadError } from '@/lib/mediaFallback';
 
 interface AnimeCardProps {
   id: number | string;
@@ -136,6 +137,7 @@ const AnimeCard = ({
           alt={title}
           loading="lazy"
           decoding="async"
+          onError={(e) => handleImageLoadError(e.currentTarget, image)}
           className="w-full h-full object-cover object-top"
         />
       </div>

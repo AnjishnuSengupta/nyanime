@@ -9,7 +9,7 @@
  * Cache naming uses a version stamp so stale caches are cleanly evicted on update.
  */
 
-const CACHE_VERSION = 'v2';
+const CACHE_VERSION = 'v3';
 const STATIC_CACHE = `nyanime-static-${CACHE_VERSION}`;
 const SHELL_CACHE = `nyanime-shell-${CACHE_VERSION}`;
 

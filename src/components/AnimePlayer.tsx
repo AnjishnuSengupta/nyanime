@@ -3,6 +3,8 @@ import { VideoSource, AniwatchTrack } from '../services/aniwatchApiService';
 import { Loader2, AlertTriangle } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import VideoPlayer from './VideoPlayer';
+import { getBackendUrl, getDirectBackendUrl } from '@/lib/apiConfig';
+import { reportContentBlocked } from '@/lib/mediaFallback';
 
 
 interface AnimePlayerProps {
@@ -115,7 +117,7 @@ export const AnimePlayer: React.FC<AnimePlayerProps> = ({
       const isMovie = totalEpisodes === 1 && (animeTitleEn?.toLowerCase().includes('movie') || animeTitleRo?.toLowerCase().includes('movie'));
 
       try {
-        const baseUrl = import.meta.env.VITE_API_URL || '';
+        const baseUrl = getBackendUrl();
 
         // Build MegaPlay source immediately (Server 1) — available even if backend is down
         const lang = audioType === 'dub' ? 'dub' : 'sub';
@@ -159,7 +161,16 @@ export const AnimePlayer: React.FC<AnimePlayerProps> = ({
           });
 
           const url = `${baseUrl}/api/anime/${anilistId}/playback?${params.toString()}`;
-          const res = await fetch(url, { signal: controller.signal });
+          let res = await fetch(url, { signal: controller.signal });
+          const primaryCt = res.headers.get('content-type') || '';
+          if (res.ok && !primaryCt.includes('application/json')) {
+            const directBase = getDirectBackendUrl();
+            if (directBase && directBase !== baseUrl) {
+              res = await fetch(`${directBase}/api/anime/${anilistId}/playback?${params.toString()}`, {
+                signal: controller.signal,
+              });
+            }
+          }
           
           if (!res.ok) {
             if (res.status === 404) {
@@ -224,6 +235,7 @@ export const AnimePlayer: React.FC<AnimePlayerProps> = ({
 
         if (combinedSources.length === 0) {
           setError('No viable streams found for this episode. The release may not be indexed yet — try again in a few minutes.');
+          reportContentBlocked('playback');
         }
 
         setIsLoading(false);
@@ -231,6 +243,7 @@ export const AnimePlayer: React.FC<AnimePlayerProps> = ({
         if (!isMounted || (err instanceof DOMException && err.name === 'AbortError')) return;
         console.error('[AnimePlayer] Critical error in stream pipeline:', err);
         setError('Failed to establish stream. Please try refreshing.');
+        reportContentBlocked('playback');
         setIsLoading(false);
       }
     };

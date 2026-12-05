@@ -14,6 +14,7 @@ import { EpisodeInfo } from '../services/aniwatchApiService';
 import CommentsSection from '../components/CommentsSection';
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { getUserData, updateWatchlist } from '@/services/firebaseAuthService';
+import { getBackendUrl } from '@/lib/apiConfig';
 
 
 
@@ -53,7 +54,7 @@ const AnimeDetails = () => {
       const getEpisodes = async () => {
         setIsLoadingEpisodes(true);
         try {
-          const baseUrl = import.meta.env.VITE_API_URL || '';
+          const baseUrl = getBackendUrl();
           const res = await fetch(`${baseUrl}/api/anime/${animeId}/episodes?audio=sub`);
           const data = res.ok ? await res.json() : { episodes: [] };
           const fetchedEpisodes = data.episodes || [];
@@ -110,7 +111,7 @@ const AnimeDetails = () => {
       if (anime.airing) {
         const fetchNextEpisodeInfo = async () => {
           try {
-            const baseUrl = import.meta.env.VITE_API_URL || '';
+            const baseUrl = getBackendUrl();
             const r = await fetch(`${baseUrl}/api/anime/${animeId}/next-episode`);
             if (r.ok) {
               const data = await r.json();

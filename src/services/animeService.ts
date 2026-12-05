@@ -1,5 +1,6 @@
 
-import { getBackendUrl } from '@/lib/apiConfig';
+import { getBackendUrl, getDirectBackendUrl } from '@/lib/apiConfig';
+import { reportContentBlocked } from '@/lib/mediaFallback';
 
 // Backend proxy for browse, search, and recommendation data via /api/browse/*.
 
@@ -75,6 +76,7 @@ export interface AnimeData {
 }
 
 const BACKEND_URL = getBackendUrl();
+const DIRECT_BACKEND_URL = getDirectBackendUrl();
 const YOUTUBE_API_KEY = import.meta.env.VITE_YOUTUBE_API_KEY;
 
 // Client-side search re-ranking
@@ -180,7 +182,229 @@ const rerankAnimeResults = (animes: AnimeData[], query?: string): AnimeData[] =>
 const BROWSE_STORAGE_PREFIX = 'nyanime:browse:v1:';
 const BROWSE_FRESH_MS = 10 * 60 * 1000;
 const BROWSE_STALE_MS = 24 * 60 * 60 * 1000;
+const ANILIST_GRAPHQL_URL = 'https://graphql.anilist.co';
 const inFlightBrowse = new Map<string, Promise<unknown>>();
+let backendWakeRequestedAt = 0;
+
+interface AniListMediaNode {
+  id: number;
+  idMal?: number | null;
+  title?: { romaji?: string | null; english?: string | null; native?: string | null };
+  coverImage?: { extraLarge?: string | null; large?: string | null };
+  description?: string | null;
+  status?: string | null;
+  episodes?: number | null;
+  seasonYear?: number | null;
+  averageScore?: number | null;
+  genres?: string[] | null;
+  studios?: { nodes?: Array<{ name?: string | null }> } | null;
+  startDate?: { year?: number | null; month?: number | null; day?: number | null } | null;
+  trailer?: { id?: string | null; site?: string | null } | null;
+  nextAiringEpisode?: { episode?: number | null } | null;
+  format?: string | null;
+}
+
+const ANILIST_MEDIA_FIELDS = `
+  id idMal
+  title { romaji english native }
+  coverImage { extraLarge large }
+  description(asHtml: false)
+  status episodes seasonYear averageScore
+  genres studios { nodes { name } }
+  startDate { year month day }
+  trailer { id site }
+  nextAiringEpisode { episode }
+  format
+`;
+
+function mapAniListMedia(media: AniListMediaNode): AnimeData {
+  const isAiring = media.status === 'RELEASING';
+  const year = media.seasonYear || media.startDate?.year;
+  const airingEpisodes =
+    isAiring && media.nextAiringEpisode?.episode
+      ? Math.max(0, media.nextAiringEpisode.episode - 1)
+      : undefined;
+
+  return {
+    id: media.idMal || media.id,
+    title: media.title?.english || media.title?.romaji || 'Unknown',
+    title_japanese: media.title?.native || undefined,
+    title_english: media.title?.english || media.title?.romaji || 'Unknown',
+    image: media.coverImage?.extraLarge || media.coverImage?.large || '/placeholder.svg',
+    category: media.genres?.length ? media.genres.join(', ') : 'Unknown',
+    rating: media.averageScore ? (media.averageScore / 10).toFixed(1) : 'N/A',
+    year: year ? String(year) : 'Unknown',
+    episodes: media.episodes || undefined,
+    synopsis: media.description || undefined,
+    trailerId: media.trailer?.site === 'youtube' && media.trailer.id ? media.trailer.id : undefined,
+    studios: media.studios?.nodes?.map((s) => s.name).filter(Boolean).join(', ') || 'Unknown',
+    status:
+      media.status === 'RELEASING'
+        ? 'Currently Airing'
+        : media.status === 'FINISHED'
+        ? 'Finished Airing'
+        : media.status === 'NOT_YET_RELEASED'
+        ? 'Not yet aired'
+        : media.status || 'Unknown',
+    type: media.format === 'MOVIE' ? 'Movie' : 'TV',
+    airing: isAiring,
+    airingEpisodes,
+    airedFrom: media.startDate?.year
+      ? `${media.startDate.year}-${String(media.startDate.month || 1).padStart(2, '0')}-${String(media.startDate.day || 1).padStart(2, '0')}`
+      : undefined,
+    duration: '24:00',
+  };
+}
+
+async function queryAniList(query: string, variables: Record<string, unknown> = {}) {
+  const res = await fetch(ANILIST_GRAPHQL_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ query, variables }),
+    signal: AbortSignal.timeout(7500),
+  });
+  if (!res.ok) throw new Error(`AniList ${res.status}`);
+  const json = (await res.json()) as { data?: Record<string, unknown>; errors?: Array<{ message?: string }> };
+  if (json.errors?.length) throw new Error(json.errors[0]?.message || 'AniList GraphQL error');
+  return json.data || {};
+}
+
+async function fetchAniListBrowseFallback<T>(path: string): Promise<T | null> {
+  const cleanPath = path.split('?')[0];
+
+  if (cleanPath === '/api/browse/trending' || cleanPath === '/api/browse/trendy' || cleanPath === '/api/browse/popular' || cleanPath === '/api/browse/top') {
+    const sortMap: Record<string, string> = {
+      '/api/browse/trending': 'TRENDING_DESC',
+      '/api/browse/popular': 'POPULARITY_DESC',
+      '/api/browse/top': 'SCORE_DESC',
+      '/api/browse/trendy': 'FAVOURITES_DESC',
+    };
+    const sort = sortMap[cleanPath] || 'TRENDING_DESC';
+    const data = await queryAniList(
+      `query { Page(page: 1, perPage: 25) { media(type: ANIME, isAdult: false, sort: [${sort}]) { ${ANILIST_MEDIA_FIELDS} } } }`
+    );
+    const media = (data.Page as { media?: AniListMediaNode[] } | undefined)?.media || [];
+    return { data: media.map(mapAniListMedia) } as T;
+  }
+
+  if (cleanPath === '/api/browse/seasonal') {
+    const now = new Date();
+    const month = now.getMonth();
+    const seasonYear = now.getFullYear();
+    const season = month <= 2 ? 'WINTER' : month <= 5 ? 'SPRING' : month <= 8 ? 'SUMMER' : 'FALL';
+    const data = await queryAniList(
+      `query($season: MediaSeason, $seasonYear: Int) { Page(page: 1, perPage: 25) { media(type: ANIME, isAdult: false, season: $season, seasonYear: $seasonYear, sort: [POPULARITY_DESC]) { ${ANILIST_MEDIA_FIELDS} } } }`,
+      { season, seasonYear }
+    );
+    const media = (data.Page as { media?: AniListMediaNode[] } | undefined)?.media || [];
+    return { data: media.map(mapAniListMedia) } as T;
+  }
+
+  if (cleanPath.startsWith('/api/browse/anime/')) {
+    const numericId = parseInt(cleanPath.split('/').pop() || '', 10);
+    if (!Number.isFinite(numericId) || numericId <= 0) return null;
+    const data = await queryAniList(
+      `query($id: Int) {
+        byMal: Page(perPage: 1) { media(idMal: $id, type: ANIME) { ${ANILIST_MEDIA_FIELDS} } }
+        byAnilist: Page(perPage: 1) { media(id: $id, type: ANIME) { ${ANILIST_MEDIA_FIELDS} } }
+      }`,
+      { id: numericId }
+    );
+    const byMal = (data.byMal as { media?: AniListMediaNode[] } | undefined)?.media?.[0];
+    const byAnilist = (data.byAnilist as { media?: AniListMediaNode[] } | undefined)?.media?.[0];
+    const media = byMal || byAnilist;
+    return media ? ({ data: mapAniListMedia(media) } as T) : null;
+  }
+
+  if (cleanPath.startsWith('/api/browse/similar/')) {
+    const numericId = parseInt(cleanPath.split('/').pop() || '', 10);
+    if (!Number.isFinite(numericId) || numericId <= 0) return { data: [] } as T;
+    const info = await queryAniList(
+      `query($malId: Int) { Media(idMal: $malId, type: ANIME) { id genres } }`,
+      { malId: numericId }
+    );
+    const mediaInfo = info.Media as { id?: number; genres?: string[] } | undefined;
+    const genres = (mediaInfo?.genres || []).slice(0, 3);
+    if (genres.length === 0) return { data: [] } as T;
+    const recData = await queryAniList(
+      `query($genreIn: [String], $idNot: Int) { Page(page: 1, perPage: 6) { media(type: ANIME, isAdult: false, genre_in: $genreIn, id_not: $idNot, sort: [POPULARITY_DESC]) { ${ANILIST_MEDIA_FIELDS} } } }`,
+      { genreIn: genres, idNot: mediaInfo?.id || 0 }
+    );
+    const media = (recData.Page as { media?: AniListMediaNode[] } | undefined)?.media || [];
+    return { data: media.map(mapAniListMedia) } as T;
+  }
+
+  if (cleanPath === '/api/browse/search') {
+    const queryString = path.includes('?') ? path.split('?')[1] : '';
+    const params = new URLSearchParams(queryString);
+    const q = params.get('q') || undefined;
+    const genre = params.get('genre') || undefined;
+    const yearParam = params.get('year') ? parseInt(params.get('year') || '', 10) : NaN;
+    const statusParam = params.get('status')?.toLowerCase() || '';
+    const pageParam = Math.max(1, parseInt(params.get('page') || '1', 10) || 1);
+
+    const statusMap: Record<string, string> = {
+      airing: 'RELEASING',
+      complete: 'FINISHED',
+      upcoming: 'NOT_YET_RELEASED',
+    };
+
+    const variables: Record<string, unknown> = {
+      page: pageParam,
+      perPage: 25,
+      ...(q ? { search: q } : {}),
+      ...(genre ? { genreIn: genre.split(',').map((g) => g.trim()).filter(Boolean) } : {}),
+      ...(Number.isInteger(yearParam) && yearParam > 1900 && yearParam < 2100 ? { seasonYear: yearParam } : {}),
+      ...(statusMap[statusParam] ? { status: statusMap[statusParam] } : {}),
+    };
+
+    const sortClause = q ? 'SEARCH_MATCH' : 'POPULARITY_DESC';
+    const data = await queryAniList(
+      `query($page: Int, $perPage: Int, $search: String, $genreIn: [String], $seasonYear: Int, $status: MediaStatus) {
+        Page(page: $page, perPage: $perPage) {
+          pageInfo { lastPage hasNextPage }
+          media(type: ANIME, isAdult: false, sort: [${sortClause}], search: $search, genre_in: $genreIn, seasonYear: $seasonYear, status: $status) { ${ANILIST_MEDIA_FIELDS} }
+        }
+      }`,
+      variables
+    );
+    const pageObj = data.Page as {
+      pageInfo?: { lastPage?: number; hasNextPage?: boolean };
+      media?: AniListMediaNode[];
+    } | undefined;
+    const anime = (pageObj?.media || []).map(mapAniListMedia);
+    return {
+      data: {
+        anime,
+        pagination: {
+          hasNextPage: Boolean(pageObj?.pageInfo?.hasNextPage),
+          totalPages: pageObj?.pageInfo?.lastPage || pageParam,
+        },
+      },
+    } as T;
+  }
+
+  return null;
+}
+
+function isCacheableBrowsePath(path: string): boolean {
+  const cleanPath = path.split('?')[0];
+  return (
+    cleanPath === '/api/browse/trending' ||
+    cleanPath === '/api/browse/popular' ||
+    cleanPath === '/api/browse/seasonal' ||
+    cleanPath === '/api/browse/top' ||
+    cleanPath === '/api/browse/trendy'
+  );
+}
+
+function wakeBackendInBackground() {
+  if (!BACKEND_URL) return;
+  const now = Date.now();
+  if (now - backendWakeRequestedAt < 30000) return;
+  backendWakeRequestedAt = now;
+  fetch(`${BACKEND_URL}/health`).catch(() => {});
+}
 
 function readBrowseCache<T>(path: string): { data: T; fresh: boolean } | null {
   try {
@@ -211,56 +435,90 @@ async function fetchBrowseRemote<T>(path: string): Promise<T> {
   }
 
   const task = (async () => {
-    const controller = new AbortController();
-    // Fail over quickly if Render backend is cold-starting
-    const timeoutId = setTimeout(() => controller.abort(), 4500);
-
+    // 1. Primary: same-origin /api/browse/* (proxied by Cloudflare Pages Functions -> Render + edge AniList fallback)
+    const primaryUrl = `${BACKEND_URL}${path}`;
     try {
-      const response = await fetch(`${BACKEND_URL}${path}`, {
-        signal: controller.signal,
+      const response = await fetch(primaryUrl, {
+        signal: AbortSignal.timeout(6000),
         headers: { Accept: 'application/json' },
       });
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        throw new Error(`Backend ${response.status}: ${path}`);
+      const contentType = response.headers.get('content-type') || '';
+      if (response.ok && contentType.includes('application/json')) {
+        const json = (await response.json()) as T;
+        if (isCacheableBrowsePath(path)) {
+          writeBrowseCache(path, json);
+        }
+        return json;
+      }
+      throw new Error(`Primary ${response.status}: ${path}`);
+    } catch (primaryErr) {
+      // 2. Direct Render backend (useful during local preview without edge functions)
+      if (DIRECT_BACKEND_URL && DIRECT_BACKEND_URL !== BACKEND_URL) {
+        try {
+          const directRes = await fetch(`${DIRECT_BACKEND_URL}${path}`, {
+            signal: AbortSignal.timeout(5000),
+            headers: { Accept: 'application/json' },
+          });
+          const directCt = directRes.headers.get('content-type') || '';
+          if (directRes.ok && directCt.includes('application/json')) {
+            const json = (await directRes.json()) as T;
+            if (isCacheableBrowsePath(path)) {
+              writeBrowseCache(path, json);
+            }
+            return json;
+          }
+        } catch {
+          wakeBackendInBackground();
+        }
       }
 
-      const json = (await response.json()) as T;
-      if (path.startsWith('/api/browse/trending') || path.startsWith('/api/browse/popular') || path.startsWith('/api/browse/seasonal') || path.startsWith('/api/browse/top') || path.startsWith('/api/browse/trendy')) {
-        writeBrowseCache(path, json);
-      }
-      return json;
-    } catch (err) {
-      clearTimeout(timeoutId);
-      console.warn(`[Fallback] Backend failed for ${path}, attempting direct Jikan fallback...`, err);
+      console.warn(`[Fallback] Primary browse failed for ${path}, trying direct AniList/Jikan...`, primaryErr);
 
+      // 3. Direct AniList GraphQL fallback
       try {
+        const anilistResult = await fetchAniListBrowseFallback<T>(path);
+        if (anilistResult) {
+          if (isCacheableBrowsePath(path)) {
+            writeBrowseCache(path, anilistResult);
+          }
+          return anilistResult;
+        }
+      } catch (anilistErr) {
+        console.warn('AniList fallback failed, trying Jikan:', anilistErr);
+      }
+
+      // 4. Secondary fallback: direct Jikan v4 REST
+      try {
+        const cleanPath = path.split('?')[0];
         let jikanUrl = '';
-        if (path === '/api/browse/trending' || path === '/api/browse/trendy') {
+        if (cleanPath === '/api/browse/trending' || cleanPath === '/api/browse/trendy') {
           jikanUrl = 'https://api.jikan.moe/v4/top/anime?filter=favorite&limit=25';
-        } else if (path === '/api/browse/popular') {
+        } else if (cleanPath === '/api/browse/popular') {
           jikanUrl = 'https://api.jikan.moe/v4/top/anime?filter=bypopularity&limit=25';
-        } else if (path === '/api/browse/top') {
+        } else if (cleanPath === '/api/browse/top') {
           jikanUrl = 'https://api.jikan.moe/v4/top/anime?limit=25';
-        } else if (path === '/api/browse/seasonal') {
+        } else if (cleanPath === '/api/browse/seasonal') {
           jikanUrl = 'https://api.jikan.moe/v4/seasons/now?limit=25';
-        } else if (path.startsWith('/api/browse/anime/')) {
-          const id = path.split('/').pop();
+        } else if (cleanPath.startsWith('/api/browse/anime/')) {
+          const id = cleanPath.split('/').pop();
           jikanUrl = `https://api.jikan.moe/v4/anime/${id}/full`;
-        } else if (path.startsWith('/api/browse/search?')) {
+        } else if (cleanPath === '/api/browse/search' && path.includes('?')) {
           const query = path.split('?')[1];
           jikanUrl = `https://api.jikan.moe/v4/anime?${query}&sfw=true`;
         }
 
         if (jikanUrl) {
-          const jikanRes = await fetch(jikanUrl);
+          const jikanRes = await fetch(jikanUrl, { signal: AbortSignal.timeout(7500) });
           if (jikanRes.ok) {
             const jikanData = (await jikanRes.json()) as { data: JikanAnime | JikanAnime[] };
+            if (cleanPath === '/api/browse/search') {
+              const items = Array.isArray(jikanData.data) ? jikanData.data.map(formatAnimeData) : [];
+              return { data: { anime: items, pagination: { hasNextPage: false, totalPages: 1 } } } as T;
+            }
             const formatted = Array.isArray(jikanData.data)
               ? ({ data: jikanData.data.map(formatAnimeData) } as T)
               : ({ data: formatAnimeData(jikanData.data) } as T);
-            if (path.startsWith('/api/browse/trending') || path.startsWith('/api/browse/popular') || path.startsWith('/api/browse/seasonal')) {
+            if (isCacheableBrowsePath(path)) {
               writeBrowseCache(path, formatted);
             }
             return formatted;
@@ -270,7 +528,8 @@ async function fetchBrowseRemote<T>(path: string): Promise<T> {
         console.error('Jikan fallback also failed:', fallbackErr);
       }
 
-      throw err;
+      reportContentBlocked('catalog');
+      throw primaryErr;
     } finally {
       inFlightBrowse.delete(path);
     }

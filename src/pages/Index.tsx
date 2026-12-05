@@ -16,6 +16,7 @@ import { CategorySkeleton, GridSkeleton, HeroSkeleton } from '../components/Load
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { BellRing, ChevronRight } from 'lucide-react';
+import { reportContentBlocked } from '@/lib/mediaFallback';
 import { toast } from '@/hooks/use-toast';
 import {
   getNotificationPermission,
@@ -39,9 +40,21 @@ const deduplicateAnime = <T extends { id: number }>(animeList: T[]): T[] => {
 };
 
 const Index = () => {
-  const { data: trendingAnime = [], isLoading: trendingLoading } = useTrendingAnime();
-  const { data: popularAnime = [], isLoading: popularLoading } = usePopularAnime();
-  const { data: seasonalAnime = [], isLoading: seasonalLoading } = useSeasonalAnime();
+  const {
+    data: trendingAnime = [],
+    isLoading: trendingLoading,
+    refetch: refetchTrending,
+  } = useTrendingAnime();
+  const {
+    data: popularAnime = [],
+    isLoading: popularLoading,
+    refetch: refetchPopular,
+  } = usePopularAnime();
+  const {
+    data: seasonalAnime = [],
+    isLoading: seasonalLoading,
+    refetch: refetchSeasonal,
+  } = useSeasonalAnime();
   const [activeTab, setActiveTab] = useState('trending');
   const [notifPermission, setNotifPermission] = useState(getNotificationPermission);
   const [alertsActive, setAlertsActive] = useState(isEpisodeAlertsEnabled);
@@ -81,6 +94,36 @@ const Index = () => {
         .slice(0, 10),
     [uniquePopularAnime]
   );
+
+  const allEmptyAfterLoad =
+    !trendingLoading &&
+    !popularLoading &&
+    !seasonalLoading &&
+    uniqueTrendingAnime.length === 0 &&
+    uniquePopularAnime.length === 0 &&
+    uniqueSeasonalAnime.length === 0;
+
+  const handleRetryCatalog = () => {
+    refetchTrending();
+    refetchPopular();
+    refetchSeasonal();
+  };
+
+  useEffect(() => {
+    if (allEmptyAfterLoad) {
+      reportContentBlocked('catalog');
+    }
+  }, [allEmptyAfterLoad]);
+
+  useEffect(() => {
+    const onRetry = () => {
+      refetchTrending();
+      refetchPopular();
+      refetchSeasonal();
+    };
+    window.addEventListener('nyanime:retry-catalog', onRetry);
+    return () => window.removeEventListener('nyanime:retry-catalog', onRetry);
+  }, [refetchTrending, refetchPopular, refetchSeasonal]);
 
   if (trendingLoading && popularLoading && seasonalLoading) {
     return (
@@ -227,7 +270,7 @@ const Index = () => {
               </TabsContent>
               
               <TabsContent value="hot" className="mt-0">
-                {popularLoading ? (
+                {trendingLoading ? (
                   <GridSkeleton />
                 ) : (
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 sm:gap-3 md:gap-4 lg:gap-6">
@@ -268,6 +311,21 @@ const Index = () => {
                 )}
               </TabsContent>
             </Tabs>
+
+            {allEmptyAfterLoad && (
+              <div className="mt-6 rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-center">
+                <p className="text-sm text-white/75 mb-3">
+                  Could not reach the anime catalog right now. Please try again.
+                </p>
+                <Button
+                  type="button"
+                  onClick={handleRetryCatalog}
+                  className="rounded-full bg-anime-purple hover:bg-anime-purple/90"
+                >
+                  Retry Loading Anime
+                </Button>
+              </div>
+            )}
           </div>
         </section>
         

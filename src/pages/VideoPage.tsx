@@ -14,6 +14,7 @@ import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';
 import CommentsSection from '../components/CommentsSection';
 import { VideoSource } from '../services/aniwatchApiService';
 import { getCurrentUser, updateHistory, getUserData } from '../services/firebaseAuthService';
+import { getBackendUrl } from '@/lib/apiConfig';
 interface EpisodeData {
   id: string;
   number: number;
@@ -69,7 +70,7 @@ const VideoPage = () => {
       setEpisodesLoading(true);
       const fetchEpisodes = async () => {
         try {
-          const baseUrl = import.meta.env.VITE_API_URL || '';
+          const baseUrl = getBackendUrl();
           const epRes = await fetch(`${baseUrl}/api/anime/${id}/episodes`);
           if (!epRes.ok) throw new Error('Failed to fetch episodes');
           const epData = await epRes.json();

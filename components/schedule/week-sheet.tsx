@@ -60,10 +60,10 @@ export function WeekSheet({ items }: { items: AiringItem[] }) {
           className="press flex h-11 items-center gap-3 rounded-md border border-rule bg-ink-1 px-4 text-sm text-paper"
         >
           <span>Only my shows</span>
-          <span className="relative h-6 w-10 rounded-full bg-ink-0 shadow-[inset_0_0_0_1px_var(--rule)]">
+          <span className="relative inline-block h-6 w-10 shrink-0 rounded-full bg-ink-0 shadow-[inset_0_0_0_1px_var(--rule)]">
             <span
               className={cn(
-                'absolute top-1 size-4 rounded-full bg-blueline transition-transform duration-[220ms] ease-[var(--ease-out)]',
+                'absolute left-0 top-1 block size-4 rounded-full bg-blueline transition-transform duration-[220ms] ease-[var(--ease-out)]',
                 onlyMine ? 'translate-x-5' : 'translate-x-1',
               )}
             />

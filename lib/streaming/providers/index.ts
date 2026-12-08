@@ -12,6 +12,7 @@ import * as kickassanime from './kickassanime'
 import * as vidsrc from './vidsrc'
 import * as torrent from './torrent'
 import { fetchAniZipEpisodeDetails } from '../../metadata-fallback'
+import { IS_WORKERD } from '../net'
 import { providerFetch } from './http'
 import type { ProviderContext, ProviderTitleContext } from './match'
 import type { ProviderStreamSource } from './zokoanime'
@@ -22,15 +23,10 @@ interface ProviderModule {
   resolve: (ctx: ProviderContext) => Promise<ProviderStreamSource[]>
 }
 
-const TIER1_PROVIDERS: ProviderModule[] = [
-  zokoanime,
-  shiro,
-  justanime,
-  hianime,
-  kickassanime,
-  shonen,
-  animeheaven,
-]
+// Lightweight JSON/XOR APIs execute first to stay well below Cloudflare Worker CPU limits;
+// multi-step HTML scrapers run only if fast providers yield nothing.
+const FAST_TIER1_PROVIDERS: ProviderModule[] = [zokoanime, justanime, shiro, shonen]
+const HTML_TIER1_PROVIDERS: ProviderModule[] = [hianime, kickassanime, animeheaven]
 const TIER2_PROVIDERS: ProviderModule[] = [vidsrc]
 
 const metadataCache = new Map<string, { data: CanonicalMetadata; ts: number }>()
@@ -86,6 +82,13 @@ export async function resolveAnimeMetadata(
   const cached = metadataCache.get(cacheKey)
   if (cached && Date.now() - cached.ts < METADATA_CACHE_TTL) {
     return cached.data
+  }
+
+  const hasClientMeta = Boolean(fallback.malId && (fallback.titleEn || fallback.titleRo))
+  if (IS_WORKERD && hasClientMeta) {
+    const fastMeta = getFallbackMeta(numId, fallback)
+    metadataCache.set(cacheKey, { data: fastMeta, ts: Date.now() })
+    return fastMeta
   }
 
   const query = `
@@ -284,10 +287,14 @@ export async function resolveAllProviders(context: ProviderContext): Promise<Pro
     return cached.data
   }
 
-  let sources = await runProviderTier(TIER1_PROVIDERS, context, 10000)
+  let sources = await runProviderTier(FAST_TIER1_PROVIDERS, context, 6500)
 
   if (!sources.length) {
-    sources = await runProviderTier(TIER2_PROVIDERS, context, 6000)
+    sources = await runProviderTier(HTML_TIER1_PROVIDERS, context, 6500)
+  }
+
+  if (!sources.length) {
+    sources = await runProviderTier(TIER2_PROVIDERS, context, 5000)
   }
 
   const seenUrls = new Set<string>()

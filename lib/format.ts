@@ -92,3 +92,26 @@ export function countdownParts(seconds: number) {
   if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`
   return `${m}m`
 }
+
+/** Strips large nested server-only arrays before passing Media to Client Components. */
+export function toClientMedia(m: Media): Media {
+  return {
+    id: m.id,
+    idMal: m.idMal,
+    title: m.title,
+    coverImage: m.coverImage,
+    bannerImage: m.bannerImage,
+    description: m.description,
+    genres: m.genres,
+    averageScore: m.averageScore,
+    episodes: m.episodes,
+    duration: m.duration,
+    status: m.status,
+    season: m.season,
+    seasonYear: m.seasonYear,
+    format: m.format,
+    studios: m.studios,
+    nextAiringEpisode: m.nextAiringEpisode,
+    trailer: m.trailer ?? null,
+  }
+}

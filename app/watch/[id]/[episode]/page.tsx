@@ -65,8 +65,14 @@ export default async function WatchPage({ params }: Props) {
             <div data-lenis-prevent className="max-h-[70dvh] overflow-y-auto overscroll-contain rounded-lg">
               <EpisodeSheet
                 animeId={media.id}
-                media={media}
-                episodes={episodes}
+                episodes={episodes.map(({ number, title: epTitle, airedAt, aired }) => ({
+                  number,
+                  title: epTitle,
+                  brief: null,
+                  thumbnail: null,
+                  airedAt,
+                  aired,
+                }))}
                 duration={media.duration}
                 fallbackThumb={media.bannerImage}
                 current={ep}

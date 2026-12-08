@@ -1,3 +1,4 @@
+import { fetchAniZipMappingsOnly } from '../../metadata-fallback'
 import { DEFAULT_UA, providerFetch } from './http'
 import type { ProviderContext } from './match'
 import type { ProviderStreamSource } from './zokoanime'
@@ -37,10 +38,6 @@ interface TorrentCandidate {
   torrentUrl?: string
 }
 
-interface AniZipMappingsResponse {
-  mappings?: { kitsu_id?: number; imdb_id?: string; mal_id?: number }
-}
-
 interface TorrentioResponse {
   streams?: Array<{ name?: string; title?: string; infoHash?: string; fileIdx?: number }>
 }
@@ -67,30 +64,8 @@ interface AnimeToshoEntry {
   total_size?: number
 }
 
-const aniZipMappingCache = new Map<number, { kitsuId: number | null; imdbId: string | null; ts: number }>()
-
-async function getExternalIds(anilistId: number, signal?: AbortSignal) {
-  const cached = aniZipMappingCache.get(anilistId)
-  if (cached && Date.now() - cached.ts < 60 * 60 * 1000) return cached
-
-  try {
-    const res = await providerFetch(`https://api.ani.zip/mappings?anilist_id=${anilistId}`, {
-      headers: { 'User-Agent': DEFAULT_UA, Accept: 'application/json' },
-      timeoutMs: 6000,
-      signal,
-    })
-    if (!res.ok) return { kitsuId: null, imdbId: null, ts: Date.now() }
-    const data = await res.json<AniZipMappingsResponse>()
-    const mapped = {
-      kitsuId: data.mappings?.kitsu_id ?? null,
-      imdbId: data.mappings?.imdb_id ?? null,
-      ts: Date.now(),
-    }
-    aniZipMappingCache.set(anilistId, mapped)
-    return mapped
-  } catch {
-    return { kitsuId: null, imdbId: null, ts: Date.now() }
-  }
+async function getExternalIds(anilistId: number) {
+  return fetchAniZipMappingsOnly(anilistId)
 }
 
 function parseSizeToMb(text: string): number {
@@ -170,7 +145,7 @@ async function queryTorrentio(
       })
       if (!res.ok) continue
       const data = await res.json<TorrentioResponse>()
-      for (const st of data.streams || []) {
+      for (const st of (data.streams || []).slice(0, 25)) {
         if (!st.infoHash || !st.title) continue
         const seedMatch = st.title.match(/👤\s*(\d+)/)
         const sizeMatch = st.title.match(/💾\s*([\d.]+\s*[GM]i?B)/i)
@@ -204,7 +179,7 @@ async function querySeaDex(anilistId: number, signal?: AbortSignal): Promise<Tor
     const data = await res.json<SeaDexResponse>()
     const out: TorrentCandidate[] = []
     for (const entry of data.items || []) {
-      for (const tr of entry.expand?.trs || []) {
+      for (const tr of (entry.expand?.trs || []).slice(0, 12)) {
         if (!tr.infoHash) continue
         const totalBytes = (tr.files || []).reduce((acc, f) => acc + (f.length || 0), 0)
         const avgEpMb = tr.files?.length ? totalBytes / tr.files.length / (1024 * 1024) : 450
@@ -275,7 +250,7 @@ export async function resolve(context: ProviderContext): Promise<ProviderStreamS
 
   const [torrentioCands, seadexCands] = await Promise.all([
     Number.isInteger(anilistId) && anilistId > 0
-      ? getExternalIds(anilistId, context.signal).then((ids) =>
+      ? getExternalIds(anilistId).then((ids) =>
           queryTorrentio(ids.kitsuId, ids.imdbId, epNum, isMovie, context.signal)
         )
       : Promise.resolve([] as TorrentCandidate[]),

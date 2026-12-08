@@ -34,6 +34,7 @@ interface AniZipResponse {
     anilist_id?: number
     mal_id?: number
     kitsu_id?: number
+    imdb_id?: string
     type?: string
   }
   episodes?: Record<
@@ -240,152 +241,209 @@ export async function fallbackBrowseAnime(params: {
   }
 }
 
+const fbGlobal = globalThis as {
+  __nyanimeFallbackCache?: Map<string, { value: unknown; expiresAt: number }>
+  __nyanimeFallbackInFlight?: Map<string, Promise<unknown>>
+}
+const fallbackCache = (fbGlobal.__nyanimeFallbackCache ??= new Map())
+const fallbackInFlight = (fbGlobal.__nyanimeFallbackInFlight ??= new Map())
+
+async function withFallbackCache<T>(key: string, ttlMs: number, loader: () => Promise<T>): Promise<T> {
+  const hit = fallbackCache.get(key)
+  if (hit && hit.expiresAt > Date.now()) {
+    return hit.value as T
+  }
+  const existing = fallbackInFlight.get(key)
+  if (existing) return existing as Promise<T>
+
+  const pending = loader()
+    .then((value) => {
+      if (value != null) {
+        fallbackCache.set(key, { value, expiresAt: Date.now() + ttlMs })
+        if (fallbackCache.size > 160) {
+          const oldest = fallbackCache.keys().next().value
+          if (oldest !== undefined) fallbackCache.delete(oldest)
+        }
+      }
+      return value
+    })
+    .finally(() => {
+      fallbackInFlight.delete(key)
+    })
+
+  fallbackInFlight.set(key, pending)
+  return pending
+}
+
 export async function fetchAniZipEpisodeDetails(id: number): Promise<{
   aniZip: AniZipResponse | null
   episodeDetails: NonNullable<MediaDetail['episodeDetails']>
 }> {
-  const aniZip = await fetchJson<AniZipResponse>(`${ANIZIP_BASE}/mappings?anilist_id=${id}`, 5000).catch(() => null)
-  const episodeDetails: NonNullable<MediaDetail['episodeDetails']> = {}
-  if (!aniZip?.episodes) return { aniZip, episodeDetails }
+  return withFallbackCache(`anizip:${id}`, 10 * 60 * 1000, async () => {
+    const aniZip = await fetchJson<AniZipResponse>(`${ANIZIP_BASE}/mappings?anilist_id=${id}`, 5000).catch(() => null)
+    const episodeDetails: NonNullable<MediaDetail['episodeDetails']> = {}
+    if (!aniZip?.episodes) return { aniZip, episodeDetails }
 
-  for (const [key, ep] of Object.entries(aniZip.episodes)) {
-    // Strictly numeric keys are main episodes (excludes S1/S2 specials and seasonal collisions)
-    if (!/^\d+$/.test(key)) continue
-    const num = ep.absoluteEpisodeNumber && ep.absoluteEpisodeNumber > 0 ? ep.absoluteEpisodeNumber : Number(key)
-    if (!Number.isInteger(num) || num <= 0) continue
+    for (const [key, ep] of Object.entries(aniZip.episodes)) {
+      // Strictly numeric keys are main episodes (excludes S1/S2 specials and seasonal collisions)
+      if (!/^\d+$/.test(key)) continue
+      const num = ep.absoluteEpisodeNumber && ep.absoluteEpisodeNumber > 0 ? ep.absoluteEpisodeNumber : Number(key)
+      if (!Number.isInteger(num) || num <= 0) continue
 
-    const rawTitle = ep.title?.en || ep.title?.['x-jat'] || ep.title?.ja || null
-    const cleanTitle = rawTitle ? rawTitle.replace(/`/g, "'").trim() : null
-    const rawBrief = ep.overview || ep.summary || null
-    const cleanBrief = rawBrief ? rawBrief.replace(/\s*\n+Source:[\s\S]*$/i, '').trim() : null
-    const airedAt = ep.airDateUtc ? Math.floor(new Date(ep.airDateUtc).getTime() / 1000) : null
+      const rawTitle = ep.title?.en || ep.title?.['x-jat'] || ep.title?.ja || null
+      const cleanTitle = rawTitle ? rawTitle.replace(/`/g, "'").trim() : null
+      const rawBrief = ep.overview || ep.summary || null
+      const cleanBrief = rawBrief ? rawBrief.replace(/\s*\n+Source:[\s\S]*$/i, '').trim() : null
+      const airedAt = ep.airDateUtc ? Math.floor(new Date(ep.airDateUtc).getTime() / 1000) : null
 
-    if (!episodeDetails[num]) {
-      episodeDetails[num] = {
-        title: cleanTitle,
-        brief: cleanBrief,
-        thumbnail: ep.image ?? null,
-        airedAt: airedAt && Number.isFinite(airedAt) ? airedAt : null,
+      if (!episodeDetails[num]) {
+        episodeDetails[num] = {
+          title: cleanTitle,
+          brief: cleanBrief,
+          thumbnail: ep.image ?? null,
+          airedAt: airedAt && Number.isFinite(airedAt) ? airedAt : null,
+        }
       }
     }
-  }
-  return { aniZip, episodeDetails }
+    return { aniZip, episodeDetails }
+  })
+}
+
+export async function fetchAniZipMappingsOnly(id: number): Promise<{
+  kitsuId: number | null
+  imdbId: string | null
+  malId: number | null
+}> {
+  return withFallbackCache(`anizip-map:${id}`, 60 * 60 * 1000, async () => {
+    const cachedFull = fallbackCache.get(`anizip:${id}`)?.value as { aniZip?: AniZipResponse | null } | undefined
+    const aniZip = cachedFull?.aniZip ?? (await fetchAniZipEpisodeDetails(id)).aniZip
+    return {
+      kitsuId: aniZip?.mappings?.kitsu_id ?? null,
+      imdbId: aniZip?.mappings?.imdb_id ?? null,
+      malId: aniZip?.mappings?.mal_id ?? null,
+    }
+  })
 }
 
 export async function fallbackGetAnime(id: number): Promise<MediaDetail | null> {
-  const { aniZip, episodeDetails } = await fetchAniZipEpisodeDetails(id)
-  const kitsuId = aniZip?.mappings?.kitsu_id
+  return withFallbackCache(`fb-anime:${id}`, 10 * 60 * 1000, async () => {
+    const { aniZip, episodeDetails } = await fetchAniZipEpisodeDetails(id)
+    const kitsuId = aniZip?.mappings?.kitsu_id
 
-  const [kitsuDetail, recs] = await Promise.all([
-    kitsuId
-      ? fetchJson<KitsuSingleResponse>(`${KITSU_BASE}/anime/${kitsuId}?include=categories,mappings`).catch(() => null)
-      : Promise.resolve(null),
-    fallbackBrowseAnime({ sort: 'popular', page: 1 }).catch(() => ({ media: [] as Media[] })),
-  ])
+    const [kitsuDetail, recs] = await Promise.all([
+      kitsuId
+        ? fetchJson<KitsuSingleResponse>(`${KITSU_BASE}/anime/${kitsuId}?include=categories,mappings`).catch(() => null)
+        : Promise.resolve(null),
+      fallbackBrowseAnime({ sort: 'popular', page: 1 }).catch(() => ({ media: [] as Media[] })),
+    ])
 
-  if (!aniZip && !kitsuDetail?.data) return null
+    if (!aniZip && !kitsuDetail?.data) return null
 
-  const incMap = buildIncludedMap(kitsuDetail?.included)
-  const mappedKitsu = kitsuDetail?.data ? mapKitsuItem(kitsuDetail.data, incMap) : null
+    const incMap = buildIncludedMap(kitsuDetail?.included)
+    const mappedKitsu = kitsuDetail?.data ? mapKitsuItem(kitsuDetail.data, incMap) : null
 
-  const bannerFromAniZip = aniZip?.images?.find((img) => img.coverType === 'Banner')?.url ?? null
-  const posterFromAniZip = aniZip?.images?.find((img) => img.coverType === 'Poster')?.url ?? null
+    const bannerFromAniZip = aniZip?.images?.find((img) => img.coverType === 'Banner')?.url ?? null
+    const posterFromAniZip = aniZip?.images?.find((img) => img.coverType === 'Poster')?.url ?? null
 
-  const epEntries = Object.entries(episodeDetails)
-    .map(([n, info]) => ({ num: Number(n), info }))
-    .sort((a, b) => a.num - b.num)
+    const epEntries = Object.entries(episodeDetails)
+      .map(([n, info]) => ({ num: Number(n), info }))
+      .sort((a, b) => a.num - b.num)
 
-  const streamingEpisodes = epEntries.slice(0, 150).map(({ num, info }) => ({
-    title: info.title ? `Episode ${num} - ${info.title}` : `Episode ${num}`,
-    thumbnail: info.thumbnail,
-  }))
+    const streamingEpisodes = epEntries.length
+      ? []
+      : []
 
-  const airingNodes = epEntries
-    .filter((e) => e.info.airedAt)
-    .slice(-50)
-    .map((e) => ({
-      episode: e.num,
-      airingAt: e.info.airedAt!,
-    }))
+    const airingNodes = epEntries
+      .filter((e) => e.info.airedAt)
+      .slice(-50)
+      .map((e) => ({
+        episode: e.num,
+        airingAt: e.info.airedAt!,
+      }))
 
-  const firstRawEp = aniZip?.episodes?.['1']
-  const baseTitle = {
-    english: aniZip?.titles?.en || mappedKitsu?.title.english || null,
-    romaji: aniZip?.titles?.['x-jat'] || mappedKitsu?.title.romaji || aniZip?.titles?.en || null,
-    native: aniZip?.titles?.ja || mappedKitsu?.title.native || null,
-  }
+    const firstRawEp = aniZip?.episodes?.['1']
+    const baseTitle = {
+      english: aniZip?.titles?.en || mappedKitsu?.title.english || null,
+      romaji: aniZip?.titles?.['x-jat'] || mappedKitsu?.title.romaji || aniZip?.titles?.en || null,
+      native: aniZip?.titles?.ja || mappedKitsu?.title.native || null,
+    }
 
-  return {
-    id: aniZip?.mappings?.anilist_id ?? id,
-    idMal: aniZip?.mappings?.mal_id ?? mappedKitsu?.idMal ?? null,
-    title: baseTitle,
-    coverImage: {
-      extraLarge: mappedKitsu?.coverImage.extraLarge || posterFromAniZip,
-      large: mappedKitsu?.coverImage.large || posterFromAniZip,
-      color: null,
-    },
-    bannerImage: mappedKitsu?.bannerImage || bannerFromAniZip,
-    description: mappedKitsu?.description || episodeDetails[1]?.brief || firstRawEp?.overview || null,
-    genres: mappedKitsu?.genres || [],
-    averageScore: mappedKitsu?.averageScore || null,
-    episodes: aniZip?.episodeCount ?? mappedKitsu?.episodes ?? (epEntries.length || null),
-    duration: mappedKitsu?.duration ?? firstRawEp?.runtime ?? 24,
-    status: mappedKitsu?.status ?? 'RELEASING',
-    season: mappedKitsu?.season ?? null,
-    seasonYear: mappedKitsu?.seasonYear ?? null,
-    format: mappedKitsu?.format ?? aniZip?.mappings?.type ?? 'TV',
-    studios: mappedKitsu?.studios ?? { nodes: [] },
-    nextAiringEpisode: null,
-    trailer: mappedKitsu?.trailer ?? null,
-    source: 'ANIME',
-    streamingEpisodes,
-    episodeDetails,
-    characters: { edges: [] },
-    relations: { edges: [] },
-    recommendations: {
-      nodes: recs.media.slice(0, 8).map((mediaRecommendation) => ({ mediaRecommendation })),
-    },
-    airingSchedule: { nodes: airingNodes },
-  }
+    return {
+      id: aniZip?.mappings?.anilist_id ?? id,
+      idMal: aniZip?.mappings?.mal_id ?? mappedKitsu?.idMal ?? null,
+      title: baseTitle,
+      coverImage: {
+        extraLarge: mappedKitsu?.coverImage.extraLarge || posterFromAniZip,
+        large: mappedKitsu?.coverImage.large || posterFromAniZip,
+        color: null,
+      },
+      bannerImage: mappedKitsu?.bannerImage || bannerFromAniZip,
+      description: mappedKitsu?.description || episodeDetails[1]?.brief || firstRawEp?.overview || null,
+      genres: mappedKitsu?.genres || [],
+      averageScore: mappedKitsu?.averageScore || null,
+      episodes: aniZip?.episodeCount ?? mappedKitsu?.episodes ?? (epEntries.length || null),
+      duration: mappedKitsu?.duration ?? firstRawEp?.runtime ?? 24,
+      status: mappedKitsu?.status ?? 'RELEASING',
+      season: mappedKitsu?.season ?? null,
+      seasonYear: mappedKitsu?.seasonYear ?? null,
+      format: mappedKitsu?.format ?? aniZip?.mappings?.type ?? 'TV',
+      studios: mappedKitsu?.studios ?? { nodes: [] },
+      nextAiringEpisode: null,
+      trailer: mappedKitsu?.trailer ?? null,
+      source: 'ANIME',
+      streamingEpisodes,
+      episodeDetails,
+      characters: { edges: [] },
+      relations: { edges: [] },
+      recommendations: {
+        nodes: recs.media.slice(0, 8).map((mediaRecommendation) => ({ mediaRecommendation })),
+      },
+      airingSchedule: { nodes: airingNodes },
+    }
+  })
 }
 
 export async function fallbackGetHome(seasonInfo: { season: string; year: number }) {
-  const [popularRes, topRes, freshRes] = await Promise.all([
-    fallbackBrowseAnime({ sort: 'popular', page: 1 }),
-    fallbackBrowseAnime({ sort: 'score', page: 1 }),
-    fallbackBrowseAnime({ status: 'RELEASING', sort: 'newest', page: 1 }),
-  ])
-  const popular = popularRes.media.slice(0, 18)
-  const trending = freshRes.media.length >= 6 ? freshRes.media.slice(0, 18) : popular
-  return {
-    trending,
-    popular,
-    season: trending,
-    seasonTotal: popularRes.total,
-    fresh: freshRes.media.slice(0, 18),
-    top: topRes.media.slice(0, 18),
-    seasonInfo,
-  }
+  return withFallbackCache(`fb-home:${seasonInfo.season}:${seasonInfo.year}`, 10 * 60 * 1000, async () => {
+    const [popularRes, topRes, freshRes] = await Promise.all([
+      fallbackBrowseAnime({ sort: 'popular', page: 1 }),
+      fallbackBrowseAnime({ sort: 'score', page: 1 }),
+      fallbackBrowseAnime({ status: 'RELEASING', sort: 'newest', page: 1 }),
+    ])
+    const popular = popularRes.media.slice(0, 18)
+    const trending = freshRes.media.length >= 6 ? freshRes.media.slice(0, 18) : popular
+    return {
+      trending,
+      popular,
+      season: trending,
+      seasonTotal: popularRes.total,
+      fresh: freshRes.media.slice(0, 18),
+      top: topRes.media.slice(0, 18),
+      seasonInfo,
+    }
+  })
 }
 
 export async function fallbackGetAiring(): Promise<AiringItem[]> {
-  const res = await fallbackBrowseAnime({ status: 'RELEASING', sort: 'popular', page: 1 }).catch(() => ({
-    media: [] as Media[],
-  }))
-  const baseSec = Math.floor(Date.now() / 1000)
-  return res.media.slice(0, 18).map((m, idx) => ({
-    id: m.id,
-    episode: m.nextAiringEpisode?.episode ?? 1,
-    airingAt: baseSec + idx * 3600,
-    media: {
+  return withFallbackCache('fb-airing', 10 * 60 * 1000, async () => {
+    const res = await fallbackBrowseAnime({ status: 'RELEASING', sort: 'popular', page: 1 }).catch(() => ({
+      media: [] as Media[],
+    }))
+    const baseSec = Math.floor(Date.now() / 1000)
+    return res.media.slice(0, 18).map((m, idx) => ({
       id: m.id,
-      isAdult: false,
-      popularity: 10000 - idx * 100,
-      title: m.title,
-      coverImage: { large: m.coverImage.large, color: m.coverImage.color },
-      format: m.format,
-    },
-  }))
+      episode: m.nextAiringEpisode?.episode ?? 1,
+      airingAt: baseSec + idx * 3600,
+      media: {
+        id: m.id,
+        isAdult: false,
+        popularity: 10000 - idx * 100,
+        title: m.title,
+        coverImage: { large: m.coverImage.large, color: m.coverImage.color },
+        format: m.format,
+      },
+    }))
+  })
 }
 
 export async function fallbackGetRandomStack(count = 5): Promise<Media[]> {

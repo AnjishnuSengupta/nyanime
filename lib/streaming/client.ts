@@ -141,6 +141,30 @@ interface RawBackendPlaybackResponse {
   tracks?: Array<{ lang?: string; label?: string; url?: string; file?: string }>
 }
 
+const RELAY_BACKEND_BASE = 'https://backend.nyanime.qzz.io'
+
+function unwrapRelayStreamUrl(rawUrl: string, rawHeaders?: Record<string, string>) {
+  let url = rawUrl
+  let headers = rawHeaders || {}
+  try {
+    const parsed = new URL(rawUrl, RELAY_BACKEND_BASE)
+    if (parsed.pathname === '/stream' && parsed.searchParams.get('url')) {
+      url = parsed.searchParams.get('url')!
+      const hParam = parsed.searchParams.get('h')
+      if (hParam) {
+        const pad = hParam.replace(/-/g, '+').replace(/_/g, '/')
+        const decoded = JSON.parse(atob(pad)) as Record<string, string>
+        if (decoded && typeof decoded === 'object') headers = decoded
+      }
+    } else if (parsed.pathname === '/api/torrent-stream' || parsed.pathname === '/torrent-stream') {
+      url = `${RELAY_BACKEND_BASE}${parsed.pathname}${parsed.search}`
+    }
+  } catch {
+    // Keep rawUrl if URL parsing fails
+  }
+  return { url, headers }
+}
+
 export async function fetchPlaybackSources(
   params: FetchPlaybackParams
 ): Promise<ClientStreamSource[]> {
@@ -155,22 +179,36 @@ export async function fetchPlaybackSources(
   if (params.totalEpisodes) qs.set('totalEpisodes', String(params.totalEpisodes))
 
   const base = getApiBase()
-  let res: Response
-  try {
-    res = await fetch(`${base}/api/anime/${params.anilistId}/playback?${qs.toString()}`, {
-      signal: params.signal,
-    })
-  } catch (err) {
-    if ((err as { name?: string })?.name !== 'AbortError') {
-      reportContentBlocked('playback')
-    }
-    throw err
-  }
-  if (!res.ok) {
-    throw new Error(`Playback HTTP ${res.status}`)
+  const endpoints = [`${base}/api/anime/${params.anilistId}/playback?${qs.toString()}`]
+  if (!base.includes('backend.nyanime.qzz.io')) {
+    endpoints.push(`${RELAY_BACKEND_BASE}/api/anime/${params.anilistId}/playback?${qs.toString()}`)
   }
 
-  const data = (await res.json()) as RawBackendPlaybackResponse
+  let data: RawBackendPlaybackResponse | null = null
+  let lastErr: unknown = null
+  let fromRelay = false
+
+  for (let i = 0; i < endpoints.length; i++) {
+    try {
+      const res = await fetch(endpoints[i], { signal: params.signal })
+      if (!res.ok) {
+        lastErr = new Error(`Playback HTTP ${res.status}`)
+        continue
+      }
+      data = (await res.json()) as RawBackendPlaybackResponse
+      fromRelay = i > 0
+      break
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') throw err
+      lastErr = err
+    }
+  }
+
+  if (!data) {
+    reportContentBlocked('playback')
+    throw (lastErr instanceof Error ? lastErr : new Error('Playback request failed'))
+  }
+
   const rawSources = Array.isArray(data.sources) ? data.sources : []
   const rootTracks = normaliseSubtitleTracks(data.tracks || [])
 
@@ -178,7 +216,7 @@ export async function fetchPlaybackSources(
   let serverNumber = 1
   for (let i = 0; i < rawSources.length; i++) {
     const s = rawSources[i]
-    if (!s?.url) continue
+    if (!s?.url || String(s.url).includes('megaplay.buzz/stream/mal/')) continue
     const isTorrent = s.type === 'torrent' || s.quality === 'torrent' || s.providerName === 'torrent'
     const srcTracks = normaliseSubtitleTracks([...(s.tracks || []), ...(s.subtitleTracks || [])])
     const mergedTracks = [...srcTracks]
@@ -186,7 +224,8 @@ export async function fetchPlaybackSources(
       if (!mergedTracks.some((m) => m.url === rt.url)) mergedTracks.push(rt)
     }
 
-    const absUrl = s.url.startsWith('/') ? `${base}${s.url}` : s.url
+    const unwrapped = fromRelay ? unwrapRelayStreamUrl(s.url, s.headers) : { url: s.url, headers: s.headers || {} }
+    const absUrl = unwrapped.url.startsWith('/') ? `${base}${unwrapped.url}` : unwrapped.url
     const absEmbed = s.embedUrl?.startsWith('/') ? `${base}${s.embedUrl}` : s.embedUrl
 
     mapped.push({
@@ -197,7 +236,7 @@ export async function fetchPlaybackSources(
       embedUrl: absEmbed,
       type: isTorrent ? 'torrent' : s.type || (s.isM3U8 ? 'hls' : 'mp4'),
       isM3U8: !isTorrent && Boolean(s.isM3U8 || s.type === 'hls'),
-      headers: s.headers || {},
+      headers: unwrapped.headers,
       tracks: s.type === 'embed' ? [] : mergedTracks,
       intro: s.intro ?? null,
       outro: s.outro ?? null,

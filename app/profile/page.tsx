@@ -380,7 +380,7 @@ function ToggleRow({
       >
         <span
           className={cn(
-            'absolute top-1 block size-4 rounded-full bg-blueline transition-transform duration-[220ms] ease-[var(--ease-out)]',
+            'absolute left-0 top-1 block size-4 rounded-full bg-blueline transition-transform duration-[220ms] ease-[var(--ease-out)]',
             checked ? 'translate-x-5' : 'translate-x-1',
           )}
         />

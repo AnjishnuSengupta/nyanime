@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
 import { cache } from 'react'
 import { buildEpisodes, getAnime } from '@/lib/anilist'
-import { cleanDescription, displayTitle, shortDescription } from '@/lib/format'
+import { cleanDescription, displayTitle, shortDescription, toClientMedia } from '@/lib/format'
 import { DetailHero } from '@/components/detail/detail-hero'
 import { SectionTabs } from '@/components/detail/section-tabs'
 import { EpisodeSheet } from '@/components/detail/episode-sheet'
@@ -34,6 +34,14 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function AnimePage({ params }: Props) {
   const media = await load((await params).id)
   const episodes = buildEpisodes(media)
+  const compactMedia = toClientMedia(media)
+  const compactEpisodes =
+    episodes.length > 200
+      ? episodes.map((e) => ({
+          ...e,
+          brief: e.brief && e.brief.length > 160 ? `${e.brief.slice(0, 157)}...` : e.brief,
+        }))
+      : episodes
   const firstEpisode = episodes.find((e) => e.aired)?.number ?? null
   const characters = media.characters.edges.filter((c) => c.node.image.large)
   const recommendations = media.recommendations.nodes.flatMap((n) => (n.mediaRecommendation ? [n.mediaRecommendation] : []))
@@ -49,15 +57,15 @@ export default async function AnimePage({ params }: Props) {
   return (
     <PageTransition>
       <div style={{ '--tint': media.coverImage.color ?? '#5b8cff' } as React.CSSProperties}>
-        <DetailHero media={media} paragraphs={cleanDescription(media.description)} firstEpisode={firstEpisode} />
+        <DetailHero media={compactMedia} paragraphs={cleanDescription(media.description)} firstEpisode={firstEpisode} />
         <SectionTabs sections={sections} />
         <div className="mx-auto flex max-w-[1536px] flex-col gap-20 px-4 pt-12 md:px-8">
           <section id="episodes" aria-labelledby="episodes-title" className="flex scroll-mt-32 flex-col gap-6">
             <SectionHeading id="episodes-title" eyebrow="Exposure sheet" title="Episodes" />
             <EpisodeSheet
               animeId={media.id}
-              media={media}
-              episodes={episodes}
+              media={compactMedia}
+              episodes={compactEpisodes}
               duration={media.duration}
               fallbackThumb={media.bannerImage ?? media.coverImage.large}
             />

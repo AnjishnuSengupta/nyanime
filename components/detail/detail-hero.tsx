@@ -8,7 +8,7 @@ import { gsap } from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { useGSAP } from '@gsap/react'
 import { Bookmark, Check, ChevronDown, Film, Heart, Play, Share2, Star } from 'lucide-react'
-import type { MediaDetail } from '@/lib/types'
+import type { Media } from '@/lib/types'
 import { altTitle, displayTitle, formatLabel, scoreLabel, seasonLabel, statusLabel } from '@/lib/format'
 import { Countdown } from '@/components/anime/countdown'
 import { Crosshairs } from '@/components/cel/motifs'
@@ -26,7 +26,7 @@ const STATUS_LABELS: { value: LibraryStatus; label: string }[] = [
   { value: 'completed', label: 'Completed' },
 ]
 
-export function DetailHero({ media, paragraphs, firstEpisode }: { media: MediaDetail; paragraphs: string[]; firstEpisode: number | null }) {
+export function DetailHero({ media, paragraphs, firstEpisode }: { media: Media; paragraphs: string[]; firstEpisode: number | null }) {
   const ref = useRef<HTMLElement>(null)
   const posterRef = useRef<HTMLDivElement>(null)
   const state = useUserState()
@@ -412,10 +412,10 @@ export function DetailHero({ media, paragraphs, firstEpisode }: { media: MediaDe
               className="press flex h-12 items-center gap-3 rounded-md border border-rule px-4 text-sm text-paper"
             >
               <span className={cn(!dub ? 'text-paper' : 'text-graphite')}>Sub</span>
-              <span className="relative h-6 w-10 rounded-full bg-ink-0 shadow-[inset_0_0_0_1px_var(--rule)]">
+              <span className="relative inline-block h-6 w-10 shrink-0 rounded-full bg-ink-0 shadow-[inset_0_0_0_1px_var(--rule)]">
                 <span
                   className={cn(
-                    'absolute top-1 size-4 rounded-full bg-blueline transition-transform duration-[220ms] ease-[var(--ease-out)]',
+                    'absolute left-0 top-1 block size-4 rounded-full bg-blueline transition-transform duration-[220ms] ease-[var(--ease-out)]',
                     dub ? 'translate-x-5' : 'translate-x-1',
                   )}
                 />

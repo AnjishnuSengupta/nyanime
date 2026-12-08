@@ -76,7 +76,7 @@ async function getExternalIds(anilistId: number, signal?: AbortSignal) {
   try {
     const res = await providerFetch(`https://api.ani.zip/mappings?anilist_id=${anilistId}`, {
       headers: { 'User-Agent': DEFAULT_UA, Accept: 'application/json' },
-      timeoutMs: 4000,
+      timeoutMs: 6000,
       signal,
     })
     if (!res.ok) return { kitsuId: null, imdbId: null, ts: Date.now() }
@@ -122,7 +122,8 @@ function scoreTorrentCandidate(cand: TorrentCandidate, audio: 'sub' | 'dub', isM
     audioScore = /\bdubbed\b/i.test(lower) && !hasDubTag ? -60 : 20
   }
 
-  const seederScore = Math.min(60, cand.seeders > 0 ? Math.log2(cand.seeders + 1) * 10 : -50)
+  const seederScore =
+    cand.seeders === 0 ? -300 : Math.min(60, Math.log2(cand.seeders + 1) * 10)
 
   let sizeScore = 0
   if (!isMovie && cand.sizeMb > 3072) {
@@ -164,7 +165,7 @@ async function queryTorrentio(
     try {
       const res = await providerFetch(endpoint, {
         headers: { 'User-Agent': DEFAULT_UA, Accept: 'application/json' },
-        timeoutMs: 4500,
+        timeoutMs: 6000,
         signal,
       })
       if (!res.ok) continue
@@ -272,17 +273,21 @@ export async function resolve(context: ProviderContext): Promise<ProviderStreamS
   const searchTitle =
     context.titles?.english || context.titles?.romaji || context.englishTitle || context.romajiTitle || ''
 
-  const [extIds, seadexCands, toshoCands] = await Promise.all([
+  const [torrentioCands, seadexCands] = await Promise.all([
     Number.isInteger(anilistId) && anilistId > 0
-      ? getExternalIds(anilistId, context.signal)
-      : Promise.resolve({ kitsuId: null, imdbId: null }),
+      ? getExternalIds(anilistId, context.signal).then((ids) =>
+          queryTorrentio(ids.kitsuId, ids.imdbId, epNum, isMovie, context.signal)
+        )
+      : Promise.resolve([] as TorrentCandidate[]),
     Number.isInteger(anilistId) && anilistId > 0
       ? querySeaDex(anilistId, context.signal)
       : Promise.resolve([] as TorrentCandidate[]),
-    queryAnimeTosho(searchTitle, epNum, audio, isMovie, context.signal),
   ])
 
-  const torrentioCands = await queryTorrentio(extIds.kitsuId, extIds.imdbId, epNum, isMovie, context.signal)
+  const toshoCands =
+    torrentioCands.length === 0 && seadexCands.length === 0
+      ? await queryAnimeTosho(searchTitle, epNum, audio, isMovie, context.signal)
+      : []
 
   const combined = new Map<string, TorrentCandidate>()
   for (const c of [...torrentioCands, ...toshoCands, ...seadexCands]) {

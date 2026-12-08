@@ -9,7 +9,6 @@ import * as shonen from './shonen'
 import * as animeheaven from './animeheaven'
 import * as justanime from './justanime'
 import * as kickassanime from './kickassanime'
-import * as anizone from './anizone'
 import * as vidsrc from './vidsrc'
 import * as torrent from './torrent'
 import { fetchAniZipEpisodeDetails } from '../../metadata-fallback'
@@ -30,7 +29,6 @@ const TIER1_PROVIDERS: ProviderModule[] = [
   hianime,
   kickassanime,
   shonen,
-  anizone,
   animeheaven,
 ]
 const TIER2_PROVIDERS: ProviderModule[] = [vidsrc]
@@ -225,9 +223,6 @@ function getProviderScore(source: ProviderStreamSource): number {
     case 'shonen':
       score += 14
       break
-    case 'anizone':
-      score += 12
-      break
     case 'animeheaven':
       score += 10
       break
@@ -326,7 +321,7 @@ export async function resolveTorrentProvider(context: ProviderContext): Promise<
   }
 
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 8000)
+  const timer = setTimeout(() => controller.abort(), 11000)
   const effectiveSignal = context.signal
     ? AbortSignal.any([context.signal, controller.signal])
     : controller.signal

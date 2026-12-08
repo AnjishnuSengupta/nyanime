@@ -104,14 +104,11 @@ export async function resolve(context: ProviderContext): Promise<ProviderStreamS
   const slug = matchRes.match?.slug
   if (!slug) throw new Error(matchRes.reason || 'No confident KAA match')
 
-  const langsData = await fetchJson<{ result?: string[] }>(`${KAA_BASE}/api/show/${slug}/language`, context.signal)
-  const langs = Array.isArray(langsData?.result) ? langsData.result : []
-  const targetLang = audio === 'dub' ? 'en-US' : 'ja-JP'
-  const chosenLang = langs.includes(targetLang) ? targetLang : audio === 'sub' ? langs[0] : null
-  if (!chosenLang) throw new Error(`KAA lacks ${audio} audio for ${slug}`)
+  const chosenLang = audio === 'dub' ? 'en-US' : 'ja-JP'
+  const guessedPage = Math.max(1, Math.ceil(epNum / 100))
 
-  const firstPage = await fetchJson<KaaEpisodesResponse>(
-    `${KAA_BASE}/api/show/${slug}/episodes?lang=${encodeURIComponent(chosenLang)}&page=1`,
+  let firstPage = await fetchJson<KaaEpisodesResponse>(
+    `${KAA_BASE}/api/show/${slug}/episodes?lang=${encodeURIComponent(chosenLang)}&page=${guessedPage}`,
     context.signal
   )
 
@@ -119,6 +116,13 @@ export async function resolve(context: ProviderContext): Promise<ProviderStreamS
     (eps || []).find((e) => Number(e.episode_number ?? e.episode_string) === epNum)
 
   let targetEp = matchEpisode(firstPage?.result)
+  if (!targetEp && guessedPage !== 1) {
+    firstPage = await fetchJson<KaaEpisodesResponse>(
+      `${KAA_BASE}/api/show/${slug}/episodes?lang=${encodeURIComponent(chosenLang)}&page=1`,
+      context.signal
+    )
+    targetEp = matchEpisode(firstPage?.result)
+  }
   if (!targetEp && Array.isArray(firstPage?.pages)) {
     const pageEntry = firstPage.pages.find((p) => {
       if (Array.isArray(p.eps) && p.eps.includes(epNum)) return true
@@ -126,7 +130,7 @@ export async function resolve(context: ProviderContext): Promise<ProviderStreamS
       const to = Number(p.to)
       return Number.isFinite(from) && Number.isFinite(to) && epNum >= from && epNum <= to
     })
-    if (pageEntry?.number && pageEntry.number !== 1) {
+    if (pageEntry?.number && pageEntry.number !== guessedPage) {
       const targetPage = await fetchJson<KaaEpisodesResponse>(
         `${KAA_BASE}/api/show/${slug}/episodes?lang=${encodeURIComponent(chosenLang)}&page=${pageEntry.number}`,
         context.signal

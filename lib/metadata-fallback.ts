@@ -128,6 +128,7 @@ function mapKitsuItem(item: KitsuResource, includedMap: Map<string, KitsuResourc
   const avgRaw = typeof attr.averageRating === 'string' || typeof attr.averageRating === 'number'
     ? Number(attr.averageRating)
     : null
+  const ytId = typeof attr.youtubeVideoId === 'string' && attr.youtubeVideoId.trim() ? attr.youtubeVideoId.trim() : null
 
   return {
     id: resolvedId,
@@ -154,6 +155,7 @@ function mapKitsuItem(item: KitsuResource, includedMap: Map<string, KitsuResourc
     format: mapKitsuFormat(attr.subtype),
     studios: { nodes: [] },
     nextAiringEpisode: null,
+    trailer: ytId ? { id: ytId, site: 'youtube' } : null,
   }
 }
 
@@ -238,8 +240,40 @@ export async function fallbackBrowseAnime(params: {
   }
 }
 
+export async function fetchAniZipEpisodeDetails(id: number): Promise<{
+  aniZip: AniZipResponse | null
+  episodeDetails: NonNullable<MediaDetail['episodeDetails']>
+}> {
+  const aniZip = await fetchJson<AniZipResponse>(`${ANIZIP_BASE}/mappings?anilist_id=${id}`, 5000).catch(() => null)
+  const episodeDetails: NonNullable<MediaDetail['episodeDetails']> = {}
+  if (!aniZip?.episodes) return { aniZip, episodeDetails }
+
+  for (const [key, ep] of Object.entries(aniZip.episodes)) {
+    // Strictly numeric keys are main episodes (excludes S1/S2 specials and seasonal collisions)
+    if (!/^\d+$/.test(key)) continue
+    const num = ep.absoluteEpisodeNumber && ep.absoluteEpisodeNumber > 0 ? ep.absoluteEpisodeNumber : Number(key)
+    if (!Number.isInteger(num) || num <= 0) continue
+
+    const rawTitle = ep.title?.en || ep.title?.['x-jat'] || ep.title?.ja || null
+    const cleanTitle = rawTitle ? rawTitle.replace(/`/g, "'").trim() : null
+    const rawBrief = ep.overview || ep.summary || null
+    const cleanBrief = rawBrief ? rawBrief.replace(/\s*\n+Source:[\s\S]*$/i, '').trim() : null
+    const airedAt = ep.airDateUtc ? Math.floor(new Date(ep.airDateUtc).getTime() / 1000) : null
+
+    if (!episodeDetails[num]) {
+      episodeDetails[num] = {
+        title: cleanTitle,
+        brief: cleanBrief,
+        thumbnail: ep.image ?? null,
+        airedAt: airedAt && Number.isFinite(airedAt) ? airedAt : null,
+      }
+    }
+  }
+  return { aniZip, episodeDetails }
+}
+
 export async function fallbackGetAnime(id: number): Promise<MediaDetail | null> {
-  const aniZip = await fetchJson<AniZipResponse>(`${ANIZIP_BASE}/mappings?anilist_id=${id}`).catch(() => null)
+  const { aniZip, episodeDetails } = await fetchAniZipEpisodeDetails(id)
   const kitsuId = aniZip?.mappings?.kitsu_id
 
   const [kitsuDetail, recs] = await Promise.all([
@@ -257,28 +291,24 @@ export async function fallbackGetAnime(id: number): Promise<MediaDetail | null> 
   const bannerFromAniZip = aniZip?.images?.find((img) => img.coverType === 'Banner')?.url ?? null
   const posterFromAniZip = aniZip?.images?.find((img) => img.coverType === 'Poster')?.url ?? null
 
-  const epList = Object.values(aniZip?.episodes || {})
-    .filter((e) => Number.isFinite(e.episodeNumber ?? Number(e.episode)))
-    .sort((a, b) => (a.episodeNumber ?? Number(a.episode)) - (b.episodeNumber ?? Number(b.episode)))
+  const epEntries = Object.entries(episodeDetails)
+    .map(([n, info]) => ({ num: Number(n), info }))
+    .sort((a, b) => a.num - b.num)
 
-  const streamingEpisodes = epList.slice(0, 150).map((e) => {
-    const num = e.episodeNumber ?? Number(e.episode)
-    const name = e.title?.en || e.title?.['x-jat'] || e.title?.ja || null
-    return {
-      title: name ? `Episode ${num} - ${name}` : `Episode ${num}`,
-      thumbnail: e.image ?? null,
-    }
-  })
+  const streamingEpisodes = epEntries.slice(0, 150).map(({ num, info }) => ({
+    title: info.title ? `Episode ${num} - ${info.title}` : `Episode ${num}`,
+    thumbnail: info.thumbnail,
+  }))
 
-  const airingNodes = epList
-    .filter((e) => e.airDateUtc)
-    .slice(0, 50)
+  const airingNodes = epEntries
+    .filter((e) => e.info.airedAt)
+    .slice(-50)
     .map((e) => ({
-      episode: e.episodeNumber ?? Number(e.episode),
-      airingAt: Math.floor(new Date(e.airDateUtc!).getTime() / 1000),
+      episode: e.num,
+      airingAt: e.info.airedAt!,
     }))
-    .filter((n) => Number.isFinite(n.airingAt))
 
+  const firstRawEp = aniZip?.episodes?.['1']
   const baseTitle = {
     english: aniZip?.titles?.en || mappedKitsu?.title.english || null,
     romaji: aniZip?.titles?.['x-jat'] || mappedKitsu?.title.romaji || aniZip?.titles?.en || null,
@@ -295,19 +325,21 @@ export async function fallbackGetAnime(id: number): Promise<MediaDetail | null> 
       color: null,
     },
     bannerImage: mappedKitsu?.bannerImage || bannerFromAniZip,
-    description: mappedKitsu?.description || epList[0]?.overview || null,
+    description: mappedKitsu?.description || episodeDetails[1]?.brief || firstRawEp?.overview || null,
     genres: mappedKitsu?.genres || [],
     averageScore: mappedKitsu?.averageScore || null,
-    episodes: aniZip?.episodeCount ?? mappedKitsu?.episodes ?? (epList.length || null),
-    duration: mappedKitsu?.duration ?? epList[0]?.runtime ?? 24,
+    episodes: aniZip?.episodeCount ?? mappedKitsu?.episodes ?? (epEntries.length || null),
+    duration: mappedKitsu?.duration ?? firstRawEp?.runtime ?? 24,
     status: mappedKitsu?.status ?? 'RELEASING',
     season: mappedKitsu?.season ?? null,
     seasonYear: mappedKitsu?.seasonYear ?? null,
     format: mappedKitsu?.format ?? aniZip?.mappings?.type ?? 'TV',
     studios: mappedKitsu?.studios ?? { nodes: [] },
     nextAiringEpisode: null,
+    trailer: mappedKitsu?.trailer ?? null,
     source: 'ANIME',
     streamingEpisodes,
+    episodeDetails,
     characters: { edges: [] },
     relations: { edges: [] },
     recommendations: {

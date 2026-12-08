@@ -161,10 +161,13 @@ export function EpisodeSheet({
                 const row = (
                   <>
                     <span className="font-display text-lg font-bold text-paper tabular">{String(ep.number).padStart(2, '0')}</span>
-                    <span className="flex min-w-0 flex-col">
-                      <span className="truncate text-sm text-paper">{ep.title ?? `Episode ${ep.number}`}</span>
+                    <span className="flex min-w-0 flex-col gap-0.5 py-1">
+                      <span className="truncate text-sm font-medium text-paper">{ep.title ?? `Episode ${ep.number}`}</span>
+                      {!compact && ep.brief ? (
+                        <span className="line-clamp-2 text-xs leading-relaxed text-graphite">{ep.brief}</span>
+                      ) : null}
                       {highlight ? (
-                        <span className="text-sm text-blueline">{compact ? 'Now playing' : 'Up next'}</span>
+                        <span className="text-xs font-medium text-blueline">{compact ? 'Now playing' : 'Up next'}</span>
                       ) : null}
                     </span>
                     {!compact ? (

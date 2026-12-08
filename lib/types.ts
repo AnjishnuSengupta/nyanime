@@ -21,6 +21,7 @@ export type Media = {
   format: string | null
   studios: { nodes: { name: string }[] }
   nextAiringEpisode: { episode: number; airingAt: number } | null
+  trailer?: { id: string | null; site: string | null } | null
 }
 
 export type AiringItem = {
@@ -59,6 +60,10 @@ export type Relation = {
 export type MediaDetail = Media & {
   source: string | null
   streamingEpisodes: { title: string | null; thumbnail: string | null }[]
+  episodeDetails?: Record<
+    number,
+    { title: string | null; brief: string | null; thumbnail: string | null; airedAt: number | null }
+  >
   characters: { edges: Character[] }
   relations: { edges: Relation[] }
   recommendations: { nodes: { mediaRecommendation: Media | null }[] }
@@ -68,6 +73,7 @@ export type MediaDetail = Media & {
 export type Episode = {
   number: number
   title: string | null
+  brief?: string | null
   airedAt: number | null
   thumbnail: string | null
   aired: boolean

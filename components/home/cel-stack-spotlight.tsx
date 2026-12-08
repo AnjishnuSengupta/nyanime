@@ -355,14 +355,21 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
                 </motion.div>
               </AnimatePresence>
               <div
-                className="absolute inset-x-0 bottom-0 h-1/2"
-                style={{ background: 'linear-gradient(to top, var(--ink-0), transparent)' }}
+                className="absolute inset-0 hidden lg:block"
+                style={{
+                  background:
+                    'linear-gradient(to right, rgb(13 16 20 / 0.88) 0%, rgb(13 16 20 / 0.62) 48%, transparent 80%)',
+                }}
+              />
+              <div
+                className="absolute inset-x-0 bottom-0 h-2/3"
+                style={{ background: 'linear-gradient(to top, #0D1014 8%, transparent)' }}
               />
             </div>
 
-            {/* The rotating cel stack: planes B, C, D */}
+            {/* The rotating 3D cel stack: planes B & C only (keeps text crisp outside 3D perspective scaling) */}
             <div
-              className="absolute inset-0 [transform-style:preserve-3d]"
+              className="absolute inset-0 z-10 [transform-style:preserve-3d]"
               style={{
                 transform:
                   'rotateX(calc(var(--py,0) * -6deg)) rotateY(calc(var(--px,0) * 10deg - var(--explode,0) * 22deg)) translate3d(0, calc(var(--drop,0) * 26% + var(--exit,0) * 8%), 0) scale(calc(1 - var(--drop,0) * 0.3))',
@@ -392,7 +399,7 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
                   </div>
 
                   {/* Plane B: character cel (poster) */}
-                  <div className="absolute inset-x-0 top-[calc(4.5rem+env(safe-area-inset-top))] flex justify-center [transform-style:preserve-3d] lg:inset-y-0 lg:left-auto lg:right-[9%] lg:top-0 lg:items-center">
+                  <div className="absolute inset-x-0 top-[calc(4.5rem+env(safe-area-inset-top))] flex justify-center [transform-style:preserve-3d] lg:inset-y-0 lg:left-auto lg:right-[8%] lg:top-0 lg:items-center">
                     <div
                       className="[transform-style:preserve-3d]"
                       style={{
@@ -403,7 +410,7 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
                       <motion.div
                         variants={v}
                         style={{ transformOrigin: '0% 0%' }}
-                        className="relative aspect-[2/3] w-[min(58vw,29svh)] overflow-hidden rounded-lg bg-ink-1 shadow-[18px_28px_50px_-20px_rgb(0_0_0/0.85)] lg:w-[clamp(220px,21vw,340px)]"
+                        className="relative aspect-[2/3] w-[min(58vw,29svh)] overflow-hidden rounded-lg bg-[#161B22] shadow-[18px_28px_50px_-20px_rgb(0_0_0/0.85)] lg:w-[clamp(220px,21vw,340px)]"
                       >
                         {item.coverImage.extraLarge ? (
                           <Image
@@ -431,76 +438,81 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
                       </motion.div>
                     </div>
                   </div>
+                </motion.div>
+              </AnimatePresence>
+            </div>
 
-                  {/* Plane D: title cel, real text with a localized scrim */}
-                  <div className="absolute inset-x-0 bottom-[calc(11.5rem+env(safe-area-inset-bottom))] px-4 [transform-style:preserve-3d] lg:top-16 lg:bottom-24 lg:left-[7vw] lg:right-auto lg:flex lg:w-[min(620px,44vw)] lg:items-center lg:px-0">
+            {/* Plane D: crisp 2D parallax title cel (outside preserve-3d/translateZ so typography stays razor-sharp and never occluded) */}
+            <div className="pointer-events-none absolute inset-x-0 bottom-[calc(11.5rem+env(safe-area-inset-bottom))] z-20 px-4 lg:top-16 lg:bottom-24 lg:left-[7vw] lg:right-auto lg:flex lg:w-[min(640px,46vw)] lg:items-center lg:px-0">
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={item.id}
+                  initial={{ opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0, transition: { duration: 0.4, ease: [0.22, 1, 0.36, 1] } }}
+                  exit={{ opacity: 0, y: -8, transition: { duration: 0.2 } }}
+                  style={{
+                    transform:
+                      'translate3d(calc(var(--px,0) * 14px - var(--explode,0) * 10vw), calc(var(--py,0) * 8px + var(--exit,0) * 32px), 0)',
+                    opacity: 'calc(1 - max(0, (var(--explode,0) - 0.15) * 1.15) - var(--exit,0))',
+                  }}
+                >
+                  <div className="pointer-events-auto relative flex flex-col gap-3 text-[#ECE8DF] lg:gap-4">
                     <div
+                      aria-hidden
+                      className="absolute -inset-x-10 -inset-y-12 -z-10"
                       style={{
-                        transform:
-                          'translate3d(calc(var(--px,0) * 19px - var(--explode,0) * 12vw), calc(var(--py,0) * 13px + var(--exit,0) * 50px), 0) translateZ(calc(110px + var(--explode,0) * 200px))',
-                        opacity: 'calc(1 - var(--explode,0) * 0.9 - var(--exit,0))',
+                        background: 'radial-gradient(closest-side, rgb(13 16 20 / 0.84), transparent)',
                       }}
+                    />
+                    {item.title.native ? (
+                      <p lang="ja" className="truncate text-sm text-[#ECE8DF]/80">
+                        {item.title.native}
+                      </p>
+                    ) : null}
+                    <h2
+                      className={cn(
+                        'line-clamp-3 font-display font-extrabold tracking-tight text-[#ECE8DF] text-balance [font-stretch:100%] lg:[font-stretch:125%]',
+                        titleSize,
+                        'leading-[1.02]',
+                      )}
                     >
-                      <motion.div variants={v} className="pointer-events-auto relative flex flex-col gap-3 lg:gap-4">
-                        <div
-                          aria-hidden
-                          className="absolute -inset-x-10 -inset-y-12 -z-10"
-                          style={{
-                            background:
-                              'radial-gradient(closest-side, color-mix(in oklab, var(--ink-0) 82%, transparent), transparent)',
-                          }}
-                        />
-                        {item.title.native ? (
-                          <p lang="ja" className="truncate text-sm text-paper/80">
-                            {item.title.native}
-                          </p>
-                        ) : null}
-                        <h2
-                          className={cn(
-                            'line-clamp-3 font-display font-extrabold tracking-tight text-balance [font-stretch:100%] lg:[font-stretch:125%]',
-                            titleSize,
-                            'leading-[1.02]',
-                          )}
-                        >
-                          {title}
-                        </h2>
-                        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-paper/85 tabular">
-                          {score ? (
-                            <span className="flex items-center gap-1 text-paper">
-                              <Star className="size-3.5 fill-current" aria-hidden />
-                              <span className="sr-only">Score</span>
-                              {score}
-                            </span>
-                          ) : null}
-                          {item.genres.slice(0, 2).map((g) => (
-                            <span key={g}>{g}</span>
-                          ))}
-                          {item.seasonYear ? <span>{item.seasonYear}</span> : null}
-                          {item.episodes ? <span>{item.episodes} eps</span> : null}
-                          {formatLabel(item.format) ? (
-                            <span className="rounded-sm border border-rule px-1.5">{formatLabel(item.format)}</span>
-                          ) : null}
-                        </p>
-                        <p className="line-clamp-2 max-w-prose text-sm leading-relaxed text-paper/80 md:text-base">
-                          {shortDescription(item.description)}
-                        </p>
-                        <div className="mt-1 flex gap-3">
-                          <Link
-                            href={`/watch/${item.id}/${watchEp}`}
-                            className="press flex h-12 flex-1 items-center justify-center gap-2 rounded-md bg-blueline px-6 font-medium text-[var(--on-blueline)] transition-colors hover:bg-blueline/90 lg:flex-none"
-                          >
-                            <Play className="size-4 fill-current" aria-hidden />
-                            {watchLabel}
-                          </Link>
-                          <Link
-                            href={`/anime/${item.id}`}
-                            className="press flex h-12 flex-1 items-center justify-center gap-2 rounded-md border border-paper/30 bg-ink-0/40 px-6 font-medium text-paper transition-colors hover:border-paper/60 lg:flex-none"
-                          >
-                            <Info className="size-4" aria-hidden />
-                            Details
-                          </Link>
-                        </div>
-                      </motion.div>
+                      {title}
+                    </h2>
+                    <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[#ECE8DF]/85 tabular">
+                      {score ? (
+                        <span className="flex items-center gap-1 text-[#ECE8DF]">
+                          <Star className="size-3.5 fill-current" aria-hidden />
+                          <span className="sr-only">Score</span>
+                          {score}
+                        </span>
+                      ) : null}
+                      {item.genres.slice(0, 2).map((g) => (
+                        <span key={g}>{g}</span>
+                      ))}
+                      {item.seasonYear ? <span>{item.seasonYear}</span> : null}
+                      {item.episodes ? <span>{item.episodes} eps</span> : null}
+                      {formatLabel(item.format) ? (
+                        <span className="rounded-sm border border-[#ECE8DF]/25 px-1.5">{formatLabel(item.format)}</span>
+                      ) : null}
+                    </p>
+                    <p className="line-clamp-2 max-w-prose text-sm leading-relaxed text-[#ECE8DF]/85 md:text-base">
+                      {shortDescription(item.description)}
+                    </p>
+                    <div className="mt-1 flex gap-3">
+                      <Link
+                        href={`/watch/${item.id}/${watchEp}`}
+                        className="press flex h-12 flex-1 items-center justify-center gap-2 rounded-md bg-blueline px-6 font-medium text-[var(--on-blueline)] transition-colors hover:bg-blueline/90 lg:flex-none"
+                      >
+                        <Play className="size-4 fill-current" aria-hidden />
+                        {watchLabel}
+                      </Link>
+                      <Link
+                        href={`/anime/${item.id}`}
+                        className="press flex h-12 flex-1 items-center justify-center gap-2 rounded-md border border-[#ECE8DF]/35 bg-[#0D1014]/55 px-6 font-medium text-[#ECE8DF] transition-colors hover:border-[#ECE8DF]/70 lg:flex-none"
+                      >
+                        <Info className="size-4" aria-hidden />
+                        Details
+                      </Link>
                     </div>
                   </div>
                 </motion.div>
@@ -509,11 +521,11 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
           </div>
         </div>
 
-        <PegHoles className="pointer-events-none absolute left-1/2 top-[calc(4.75rem+env(safe-area-inset-top))] hidden -translate-x-1/2 lg:flex" />
-        <Crosshairs className="bottom-8 left-8 right-8 top-24 hidden lg:block" />
+        <PegHoles className="pointer-events-none absolute left-1/2 top-[calc(4.75rem+env(safe-area-inset-top))] z-30 hidden -translate-x-1/2 lg:flex" />
+        <Crosshairs className="bottom-8 left-8 right-8 top-24 z-30 hidden lg:block" />
 
         {/* Peg-hole progress + controls */}
-        <div className="absolute inset-x-0 bottom-[calc(7.6rem+env(safe-area-inset-bottom))] flex items-center justify-between gap-3 px-4 lg:bottom-12 lg:left-12 lg:right-12 lg:px-0">
+        <div className="absolute inset-x-0 bottom-[calc(7.6rem+env(safe-area-inset-bottom))] z-30 flex items-center justify-between gap-3 px-4 lg:bottom-12 lg:left-12 lg:right-12 lg:px-0">
           <div className="flex items-center" role="group" aria-label="Choose spotlight title">
             {items.map((m, i) => {
               const active = i === index

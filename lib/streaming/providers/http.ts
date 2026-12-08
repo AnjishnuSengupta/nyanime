@@ -45,12 +45,12 @@ async function providerFetchViaWebFetch(
     for (const [k, v] of Object.entries(headers)) {
       if (v !== undefined) reqHeaders.set(k, v)
     }
-    const fetchBody =
+    const fetchBody: BodyInit | undefined =
       body === null || body === undefined
         ? undefined
-        : Buffer.isBuffer(body)
-          ? new Uint8Array(body)
-          : body
+        : typeof body === 'string'
+          ? body
+          : new Uint8Array(body)
     const res = await fetch(currentUrl, {
       method,
       headers: reqHeaders,

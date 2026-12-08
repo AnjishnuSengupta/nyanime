@@ -5,6 +5,7 @@ import {
   fallbackGetAnime,
   fallbackGetHome,
   fallbackGetRandomStack,
+  fetchAniZipEpisodeDetails,
 } from './metadata-fallback'
 import { IS_WORKERD } from './streaming/net'
 import { providerFetch } from './streaming/providers/http'
@@ -115,6 +116,7 @@ const CARD = /* GraphQL */ `
     format
     studios(isMain: true) { nodes { name } }
     nextAiringEpisode { episode airingAt }
+    trailer { id site }
   }
 `
 
@@ -225,34 +227,41 @@ export async function getAiring(days = 7): Promise<AiringItem[]> {
 
 export async function getAnime(id: number): Promise<MediaDetail | null> {
   try {
-    const data = await gql<{ Media: MediaDetail | null }>(
-      `${CARD}
-      query Detail($id: Int) {
-        Media(id: $id, type: ANIME) {
-          ...card
-          source
-          streamingEpisodes { title thumbnail }
-          characters(sort: [ROLE, RELEVANCE], perPage: 16) {
-            edges {
-              role
-              node { id name { full native } image { large } }
-              voiceActors(language: JAPANESE) { id name { full native } image { medium } }
+    const [data, aniZipExtra] = await Promise.all([
+      gql<{ Media: MediaDetail | null }>(
+        `${CARD}
+        query Detail($id: Int) {
+          Media(id: $id, type: ANIME) {
+            ...card
+            source
+            streamingEpisodes { title thumbnail }
+            characters(sort: [ROLE, RELEVANCE], perPage: 16) {
+              edges {
+                role
+                node { id name { full native } image { large } }
+                voiceActors(language: JAPANESE) { id name { full native } image { medium } }
+              }
             }
-          }
-          relations {
-            edges {
-              relationType
-              node { id type format status seasonYear title { romaji english native } coverImage { large color } }
+            relations {
+              edges {
+                relationType
+                node { id type format status seasonYear title { romaji english native } coverImage { large color } }
+              }
             }
+            recommendations(perPage: 12, sort: RATING_DESC) { nodes { mediaRecommendation { ...card } } }
+            airingSchedule(perPage: 50) { nodes { episode airingAt } }
           }
-          recommendations(perPage: 12, sort: RATING_DESC) { nodes { mediaRecommendation { ...card } } }
-          airingSchedule(perPage: 50) { nodes { episode airingAt } }
-        }
-      }`,
-      { id },
-      1800,
-    )
-    return data.Media
+        }`,
+        { id },
+        1800,
+      ),
+      fetchAniZipEpisodeDetails(id).catch(() => null),
+    ])
+    if (!data.Media) return null
+    return {
+      ...data.Media,
+      episodeDetails: aniZipExtra?.episodeDetails,
+    }
   } catch (err) {
     if (err instanceof Error && err.message.includes('Not Found')) return null
     return fallbackGetAnime(id)
@@ -262,26 +271,35 @@ export async function getAnime(id: number): Promise<MediaDetail | null> {
 export function buildEpisodes(m: MediaDetail): Episode[] {
   const nowSec = Math.floor(Date.now() / 1000)
   const airedCount = m.nextAiringEpisode ? m.nextAiringEpisode.episode - 1 : null
+  const aniZipCount = m.episodeDetails ? Object.keys(m.episodeDetails).length : 0
   const total =
-    m.episodes ?? (m.nextAiringEpisode ? m.nextAiringEpisode.episode : m.streamingEpisodes.length) ?? 0
+    m.episodes ?? (m.nextAiringEpisode ? m.nextAiringEpisode.episode : Math.max(m.streamingEpisodes.length, aniZipCount)) ?? 0
 
   const titles = new Map<number, { title: string | null; thumbnail: string | null }>()
   for (const ep of m.streamingEpisodes) {
     const match = ep.title?.match(/^Episode\s+(\d+)\s*[-:]\s*(.+)$/i)
-    if (match) titles.set(Number(match[1]), { title: match[2].trim(), thumbnail: ep.thumbnail })
+    if (match) {
+      const num = Number(match[1])
+      if (!titles.has(num)) {
+        titles.set(num, { title: match[2].trim(), thumbnail: ep.thumbnail })
+      }
+    }
   }
   const airTimes = new Map(m.airingSchedule.nodes.map((n) => [n.episode, n.airingAt]))
 
   return Array.from({ length: total }, (_, i) => {
     const number = i + 1
-    const airedAt = airTimes.get(number) ?? null
+    const az = m.episodeDetails?.[number]
+    const st = titles.get(number)
+    const airedAt = az?.airedAt ?? airTimes.get(number) ?? null
     const aired =
       m.status === 'FINISHED' ||
       (airedCount !== null ? number <= airedCount : airedAt ? airedAt < nowSec : m.status !== 'NOT_YET_RELEASED')
     return {
       number,
-      title: titles.get(number)?.title ?? null,
-      thumbnail: titles.get(number)?.thumbnail ?? null,
+      title: az?.title ?? st?.title ?? null,
+      brief: az?.brief ?? null,
+      thumbnail: az?.thumbnail ?? st?.thumbnail ?? null,
       airedAt,
       aired,
     }

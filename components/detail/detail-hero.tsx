@@ -7,7 +7,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { gsap } from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { useGSAP } from '@gsap/react'
-import { Bookmark, Check, ChevronDown, Heart, Play, Share2, Star } from 'lucide-react'
+import { Bookmark, Check, ChevronDown, Film, Heart, Play, Share2, Star } from 'lucide-react'
 import type { MediaDetail } from '@/lib/types'
 import { altTitle, displayTitle, formatLabel, scoreLabel, seasonLabel, statusLabel } from '@/lib/format'
 import { Countdown } from '@/components/anime/countdown'
@@ -15,6 +15,7 @@ import { Crosshairs } from '@/components/cel/motifs'
 import { isLowEndDevice } from '@/hooks/use-client-env'
 import { type LibraryStatus, useUserState, userActions } from '@/lib/user-store'
 import { Synopsis } from './synopsis'
+import { TrailerModal } from './trailer-modal'
 import { cn } from '@/lib/utils'
 
 gsap.registerPlugin(ScrollTrigger, useGSAP)
@@ -36,6 +37,46 @@ export function DetailHero({ media, paragraphs, firstEpisode }: { media: MediaDe
   const [copied, setCopied] = useState(false)
   const [libOpen, setLibOpen] = useState(false)
   const [stampKey, setStampKey] = useState(0)
+  const [trailerOpen, setTrailerOpen] = useState(false)
+  const [resolvedTrailerId, setResolvedTrailerId] = useState<string | null>(
+    media.trailer?.site === 'youtube' && media.trailer.id ? media.trailer.id : null
+  )
+  const [trailerLoading, setTrailerLoading] = useState(false)
+
+  useEffect(() => {
+    setResolvedTrailerId(media.trailer?.site === 'youtube' && media.trailer.id ? media.trailer.id : null)
+    setTrailerOpen(false)
+  }, [media.id, media.trailer?.id, media.trailer?.site])
+
+  const ytKey = process.env.NEXT_PUBLIC_YOUTUBE_API_KEY
+  const canPlayTrailer = Boolean(resolvedTrailerId || ytKey)
+
+  const openTrailer = async () => {
+    if (resolvedTrailerId) {
+      setTrailerOpen(true)
+      return
+    }
+    if (!ytKey || trailerLoading) return
+    setTrailerLoading(true)
+    try {
+      const q = encodeURIComponent(`${displayTitle(media.title)} anime official trailer`)
+      const res = await fetch(
+        `https://www.googleapis.com/youtube/v3/search?part=snippet&q=${q}&type=video&maxResults=1&key=${ytKey}`
+      )
+      if (res.ok) {
+        const data = (await res.json()) as { items?: Array<{ id?: { videoId?: string } }> }
+        const found = data.items?.[0]?.id?.videoId
+        if (found) {
+          setResolvedTrailerId(found)
+          setTrailerOpen(true)
+        }
+      }
+    } catch {
+      // Ignore trailer lookup failure
+    } finally {
+      setTrailerLoading(false)
+    }
+  }
 
   const title = displayTitle(media.title)
   const romaji = altTitle(media.title)
@@ -351,6 +392,18 @@ export function DetailHero({ media, paragraphs, firstEpisode }: { media: MediaDe
               {copied ? 'Link copied' : 'Share'}
             </button>
 
+            {canPlayTrailer ? (
+              <button
+                type="button"
+                onClick={openTrailer}
+                disabled={trailerLoading}
+                className="press flex h-12 items-center justify-center gap-2 rounded-md border border-paper/30 px-5 font-medium text-paper hover:border-blueline disabled:opacity-60"
+              >
+                <Film className="size-4 text-blueline" aria-hidden />
+                {trailerLoading ? 'Loading...' : 'Trailer'}
+              </button>
+            ) : null}
+
             <button
               type="button"
               role="switch"
@@ -372,6 +425,13 @@ export function DetailHero({ media, paragraphs, firstEpisode }: { media: MediaDe
           </div>
         </div>
       </div>
+
+      <TrailerModal
+        open={trailerOpen}
+        title={title}
+        youtubeId={resolvedTrailerId}
+        onClose={() => setTrailerOpen(false)}
+      />
     </section>
   )
 }

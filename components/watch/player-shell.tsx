@@ -72,6 +72,7 @@ export function PlayerShell({
   isMovie,
   episode,
   episodeTitle,
+  episodeBrief,
   durationMin,
   prevHref,
   nextHref,
@@ -88,6 +89,7 @@ export function PlayerShell({
   isMovie?: boolean
   episode: number
   episodeTitle: string | null
+  episodeBrief?: string | null
   durationMin: number | null
   prevHref: string | null
   nextHref: string | null
@@ -1299,6 +1301,9 @@ export function PlayerShell({
             {`EP ${episode}`}
             {episodeTitle ? <span className="font-sans font-medium text-paper/85">{` · ${episodeTitle}`}</span> : null}
           </h1>
+          {episodeBrief ? (
+            <p className="max-w-3xl text-sm leading-relaxed text-graphite">{episodeBrief}</p>
+          ) : null}
         </div>
         <div className="flex shrink-0 gap-2">
           <EpisodeLink href={prevHref} label="Previous">

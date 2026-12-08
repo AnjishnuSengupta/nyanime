@@ -53,6 +53,7 @@ export default async function WatchPage({ params }: Props) {
               isMovie={media.format === 'MOVIE'}
               episode={ep}
               episodeTitle={current?.title ?? null}
+              episodeBrief={current?.brief ?? null}
               durationMin={media.duration}
               prevHref={prev ? `/watch/${media.id}/${prev}` : null}
               nextHref={next ? `/watch/${media.id}/${next}` : null}

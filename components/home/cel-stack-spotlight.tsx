@@ -157,8 +157,8 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
     t.enabled = true
 
     const loop = () => {
-      t.x += (t.tx - t.x) * 0.08
-      t.y += (t.ty - t.y) * 0.08
+      t.x += (t.tx - t.x) * 0.14
+      t.y += (t.ty - t.y) * 0.14
       stage.style.setProperty('--px', t.x.toFixed(4))
       stage.style.setProperty('--py', t.y.toFixed(4))
       if (Math.abs(t.tx - t.x) > 0.001 || Math.abs(t.ty - t.y) > 0.001) t.raf = requestAnimationFrame(loop)
@@ -331,7 +331,7 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
               className="grain absolute inset-[-6%] z-0"
               style={{
                 transform:
-                  'translate3d(calc(var(--px,0) * -10px), calc(var(--py,0) * -6px + var(--exit,0) * 90px), 0) scale(calc(1.08 + var(--explode,0) * 0.06))',
+                  'translate3d(calc(var(--px,0) * -28px), calc(var(--py,0) * -18px + var(--exit,0) * 90px), 0) scale(calc(1.12 + var(--explode,0) * 0.06))',
               }}
             >
               <AnimatePresence initial={false}>
@@ -367,13 +367,13 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
               />
             </div>
 
-            {/* The rotating 3D cel stack: planes B, C, and D move together cleanly in 3D above Plane A */}
-            <div className="absolute inset-0 z-10 [perspective:1800px]">
+            {/* The rotating 3D cel stack: planes B, C, and D move together cleanly in bold 3D above Plane A */}
+            <div className="absolute inset-0 z-10 [perspective:1100px]">
               <div
                 className="absolute inset-0 [transform-style:preserve-3d]"
                 style={{
                   transform:
-                    'rotateX(calc(var(--py,0) * -5deg)) rotateY(calc(var(--px,0) * 8deg - var(--explode,0) * 20deg)) translate3d(0, calc(var(--drop,0) * 24% + var(--exit,0) * 8%), 0) scale(calc(1 - var(--drop,0) * 0.28))',
+                    'rotateX(calc(var(--py,0) * -10deg)) rotateY(calc(var(--px,0) * 16deg - var(--explode,0) * 22deg)) translate3d(0, calc(var(--drop,0) * 24% + var(--exit,0) * 8%), 0) scale(calc(1 - var(--drop,0) * 0.28))',
                 }}
               >
                 <AnimatePresence initial={false}>
@@ -390,7 +390,7 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
                       className="absolute inset-y-0 right-0 w-full lg:w-[62%] [transform-style:preserve-3d]"
                       style={{
                         transform:
-                          'translate3d(calc(var(--px,0) * 22px), calc(var(--py,0) * 14px), 0) translateZ(calc(24px + var(--explode,0) * 150px))',
+                          'translate3d(calc(var(--px,0) * 44px), calc(var(--py,0) * 28px), 0) translateZ(calc(24px + var(--explode,0) * 150px))',
                       }}
                     >
                       <motion.div variants={v} className="absolute inset-0 overflow-hidden" style={{ transformOrigin: '0% 0%' }}>
@@ -405,7 +405,7 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
                         className="[transform-style:preserve-3d]"
                         style={{
                           transform:
-                            'translate3d(calc(var(--px,0) * 14px), calc(var(--py,0) * 10px), 0) translateZ(calc(36px + var(--explode,0) * 55px))',
+                            'translate3d(calc(var(--px,0) * 32px), calc(var(--py,0) * 22px), 0) translateZ(calc(40px + var(--explode,0) * 60px)) rotateX(calc(var(--py,0) * -5deg)) rotateY(calc(var(--px,0) * 7deg))',
                           backfaceVisibility: 'hidden',
                         }}
                       >
@@ -446,7 +446,7 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
                       <div
                         style={{
                           transform:
-                            'translate3d(calc(var(--px,0) * 19px - var(--explode,0) * 11vw), calc(var(--py,0) * 12px + var(--exit,0) * 44px), 0) translateZ(calc(48px + var(--explode,0) * 140px))',
+                            'translate3d(calc(var(--px,0) * 40px - var(--explode,0) * 12vw), calc(var(--py,0) * 24px + var(--exit,0) * 44px), 0) translateZ(calc(56px + var(--explode,0) * 150px))',
                           opacity: 'calc(1 - max(0, (var(--explode,0) - 0.15) * 1.15) - var(--exit,0))',
                           backfaceVisibility: 'hidden',
                         }}

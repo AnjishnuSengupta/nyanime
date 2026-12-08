@@ -155,6 +155,7 @@ export function PlayerShell({
 
   const currentSource = sources[sourceIndex] ?? null
   const isEmbed = currentSource?.type === 'embed'
+  const isTorrent = currentSource?.type === 'torrent'
   const total = durationSec > 0 ? durationSec : fallbackTotal
 
   const hasProviderIntro =
@@ -306,11 +307,15 @@ export function PlayerShell({
       hlsRef.current = null
     }
 
-    setStage({ status: 'buffering', label: `Connecting to ${currentSource.label}...` })
+    setStage({
+      status: 'buffering',
+      label: isTorrent ? 'Connecting to torrent peers...' : `Connecting to ${currentSource.label}...`,
+    })
     setQualityOptions([{ label: 'Auto', level: -1 }])
     setSelectedLevel(-1)
 
-    const isHlsSource = currentSource.isM3U8 || currentSource.type === 'hls' || rawStreamUrl.includes('.m3u8')
+    const isHlsSource =
+      !isTorrent && (currentSource.isM3U8 || currentSource.type === 'hls' || rawStreamUrl.includes('.m3u8'))
 
     if (!isHlsSource) {
       video.src = proxiedSourceUrl
@@ -443,7 +448,7 @@ export function PlayerShell({
       }
       video.removeAttribute('src')
     }
-  }, [currentSource, isEmbed, proxiedSourceUrl, rawStreamUrl, initialTime, failoverToNextSource])
+  }, [currentSource, isEmbed, isTorrent, proxiedSourceUrl, rawStreamUrl, initialTime, failoverToNextSource])
 
   // Sync audio, playback rate, and textTrack modes to the <video> element
   useEffect(() => {
@@ -1182,35 +1187,75 @@ export function PlayerShell({
 
       {/* Server selector + controls strip */}
       <div className={cn('relative flex flex-wrap items-center justify-between gap-3', lightsOff && 'z-40')}>
-        <div className="flex flex-wrap rounded-md border border-rule bg-ink-1 p-0.5" role="radiogroup" aria-label="Server">
-          {(sources.length > 0 ? sources : [{ id: 'loading', label: 'Server 1' }]).map((s, idx) => {
-            const active = sourceIndex === idx
-            const dotClass =
-              active && stage.status === 'ready'
-                ? 'bg-blueline'
-                : active && stage.status === 'failed'
-                  ? 'bg-destructive'
-                  : active
-                    ? 'bg-paper/80 peg-live'
-                    : 'bg-graphite/60'
-            return (
-              <button
-                key={s.id}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                disabled={sources.length === 0}
-                onClick={() => setSourceIndex(idx)}
-                className={cn(
-                  'press flex h-9 items-center gap-2 rounded-sm px-3 text-sm disabled:opacity-60',
-                  active ? 'bg-ink-0 text-paper' : 'text-graphite hover:text-paper'
-                )}
-              >
-                <span className={cn('size-2 rounded-full', dotClass)} aria-hidden />
-                {s.label}
-              </button>
-            )
-          })}
+        <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Server">
+          {sources.length === 0 || sources.some((s) => s.type !== 'torrent') ? (
+            <div className="flex flex-wrap rounded-md border border-rule bg-ink-1 p-0.5">
+              {(sources.length > 0
+                ? sources.map((s, idx) => ({ s, idx })).filter(({ s }) => s.type !== 'torrent')
+                : [{ s: { id: 'loading', label: 'Server 1' }, idx: 0 }]
+              ).map(({ s, idx }) => {
+                const active = sourceIndex === idx
+                const dotClass =
+                  active && stage.status === 'ready'
+                    ? 'bg-blueline'
+                    : active && stage.status === 'failed'
+                      ? 'bg-destructive'
+                      : active
+                        ? 'bg-paper/80 peg-live'
+                        : 'bg-graphite/60'
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    disabled={sources.length === 0}
+                    onClick={() => setSourceIndex(idx)}
+                    className={cn(
+                      'press flex h-9 items-center gap-2 rounded-sm px-3 text-sm disabled:opacity-60',
+                      active ? 'bg-ink-0 text-paper' : 'text-graphite hover:text-paper'
+                    )}
+                  >
+                    <span className={cn('size-2 rounded-full', dotClass)} aria-hidden />
+                    {s.label}
+                  </button>
+                )
+              })}
+            </div>
+          ) : null}
+
+          {sources
+            .map((s, idx) => ({ s, idx }))
+            .filter(({ s }) => s.type === 'torrent')
+            .map(({ s, idx }) => {
+              const active = sourceIndex === idx
+              const dotClass =
+                active && stage.status === 'ready'
+                  ? 'bg-blueline'
+                  : active && stage.status === 'failed'
+                    ? 'bg-destructive'
+                    : active
+                      ? 'bg-paper/80 peg-live'
+                      : 'bg-graphite/60'
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => setSourceIndex(idx)}
+                  className={cn(
+                    'press flex h-9 items-center gap-2 rounded-md border px-3 text-sm',
+                    active
+                      ? 'border-blueline/60 bg-ink-0 text-paper'
+                      : 'border-rule bg-ink-1 text-graphite hover:text-paper'
+                  )}
+                >
+                  <span className={cn('size-2 rounded-full', dotClass)} aria-hidden />
+                  {s.label}
+                </button>
+              )
+            })}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

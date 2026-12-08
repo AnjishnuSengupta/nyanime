@@ -9,7 +9,7 @@ export interface RawSubtitleTrack {
 export interface ProviderStreamSource {
   url: string
   embedUrl?: string
-  type: 'hls' | 'mp4' | 'embed'
+  type: 'hls' | 'mp4' | 'embed' | 'torrent'
   isM3U8: boolean
   headers: Record<string, string>
   subtitleTracks: RawSubtitleTrack[]

@@ -7,7 +7,11 @@ import * as shiro from './shiro'
 import * as hianime from './hianime'
 import * as shonen from './shonen'
 import * as animeheaven from './animeheaven'
+import * as justanime from './justanime'
+import * as kickassanime from './kickassanime'
+import * as anizone from './anizone'
 import * as vidsrc from './vidsrc'
+import * as torrent from './torrent'
 import { fetchAniZipEpisodeDetails } from '../../metadata-fallback'
 import { providerFetch } from './http'
 import type { ProviderContext, ProviderTitleContext } from './match'
@@ -19,7 +23,16 @@ interface ProviderModule {
   resolve: (ctx: ProviderContext) => Promise<ProviderStreamSource[]>
 }
 
-const TIER1_PROVIDERS: ProviderModule[] = [zokoanime, shiro, hianime, shonen, animeheaven]
+const TIER1_PROVIDERS: ProviderModule[] = [
+  zokoanime,
+  shiro,
+  justanime,
+  hianime,
+  kickassanime,
+  shonen,
+  anizone,
+  animeheaven,
+]
 const TIER2_PROVIDERS: ProviderModule[] = [vidsrc]
 
 const metadataCache = new Map<string, { data: CanonicalMetadata; ts: number }>()
@@ -27,6 +40,9 @@ const METADATA_CACHE_TTL = 60 * 60 * 1000
 
 const providerCache = new Map<string, { data: ProviderStreamSource[]; ts: number }>()
 const PROVIDER_CACHE_TTL = 90 * 1000
+
+const torrentCache = new Map<string, { data: ProviderStreamSource[]; ts: number }>()
+const TORRENT_CACHE_TTL = 3 * 60 * 1000
 
 export interface CanonicalMetadata {
   anilistId: number | null
@@ -197,11 +213,20 @@ function getProviderScore(source: ProviderStreamSource): number {
     case 'shiro':
       score += 18
       break
+    case 'justanime':
+      score += 17
+      break
     case 'hianime':
       score += 16
       break
+    case 'kickassanime':
+      score += 15
+      break
     case 'shonen':
       score += 14
+      break
+    case 'anizone':
+      score += 12
       break
     case 'animeheaven':
       score += 10
@@ -285,4 +310,45 @@ export async function resolveAllProviders(context: ProviderContext): Promise<Pro
   }
 
   return deduped
+}
+
+/**
+ * Resolves a fallback torrent stream source separately from auto-selected servers.
+ */
+export async function resolveTorrentProvider(context: ProviderContext): Promise<ProviderStreamSource[]> {
+  const epNum = parseInt(String(context.episodeNumber || '1'), 10) || 1
+  const audioKind = context.audioKind === 'dub' ? 'dub' : 'sub'
+  const cacheKey = `torrent:${context.anilistId || context.malId || context.titles?.romaji}:${epNum}:${audioKind}`
+
+  const cached = torrentCache.get(cacheKey)
+  if (cached && Date.now() - cached.ts < TORRENT_CACHE_TTL) {
+    return cached.data
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 8000)
+  const effectiveSignal = context.signal
+    ? AbortSignal.any([context.signal, controller.signal])
+    : controller.signal
+
+  try {
+    const results = await torrent.resolve({ ...context, signal: effectiveSignal })
+    const normalized = (Array.isArray(results) ? results : []).map((src) => ({
+      ...src,
+      provider: 'torrent',
+      providerName: 'torrent',
+      quality: 'torrent',
+      type: 'torrent' as const,
+      tier: 3,
+      score: 1,
+    }))
+    if (normalized.length > 0) {
+      torrentCache.set(cacheKey, { data: normalized, ts: Date.now() })
+    }
+    return normalized
+  } catch {
+    return []
+  } finally {
+    clearTimeout(timer)
+  }
 }

@@ -14,7 +14,7 @@ export interface ClientStreamSource {
   url: string
   directUrl?: string
   embedUrl?: string
-  type: 'hls' | 'mp4' | 'embed'
+  type: 'hls' | 'mp4' | 'embed' | 'torrent'
   isM3U8: boolean
   headers: Record<string, string>
   tracks: ClientSubtitleTrack[]
@@ -72,7 +72,11 @@ export function toProxiedStreamUrl(
   forceSameOrigin = false
 ): string {
   if (!streamUrl) return ''
-  if (streamUrl.startsWith('/stream?') || streamUrl.includes('/stream?url=')) {
+  if (
+    streamUrl.startsWith('/stream?') ||
+    streamUrl.includes('/stream?url=') ||
+    streamUrl.includes('/torrent-stream')
+  ) {
     return streamUrl
   }
   if (!/^https?:\/\//i.test(streamUrl)) return streamUrl
@@ -123,7 +127,8 @@ interface RawBackendPlaybackResponse {
   sources?: Array<{
     url?: string
     embedUrl?: string
-    type?: 'hls' | 'mp4' | 'embed'
+    quality?: string
+    type?: 'hls' | 'mp4' | 'embed' | 'torrent'
     isM3U8?: boolean
     headers?: Record<string, string>
     tracks?: Array<{ lang?: string; label?: string; url?: string; file?: string }>
@@ -170,9 +175,11 @@ export async function fetchPlaybackSources(
   const rootTracks = normaliseSubtitleTracks(data.tracks || [])
 
   const mapped: ClientStreamSource[] = []
+  let serverNumber = 1
   for (let i = 0; i < rawSources.length; i++) {
     const s = rawSources[i]
     if (!s?.url) continue
+    const isTorrent = s.type === 'torrent' || s.quality === 'torrent' || s.providerName === 'torrent'
     const srcTracks = normaliseSubtitleTracks([...(s.tracks || []), ...(s.subtitleTracks || [])])
     const mergedTracks = [...srcTracks]
     for (const rt of rootTracks) {
@@ -183,18 +190,18 @@ export async function fetchPlaybackSources(
     const absEmbed = s.embedUrl?.startsWith('/') ? `${base}${s.embedUrl}` : s.embedUrl
 
     mapped.push({
-      id: `${s.providerName || s.provider || 'srv'}-${i}-${params.episode}-${params.audio}`,
-      label: `Server ${i + 1}`,
+      id: `${isTorrent ? 'torrent' : s.providerName || s.provider || 'srv'}-${i}-${params.episode}-${params.audio}`,
+      label: isTorrent ? 'torrent' : `Server ${serverNumber++}`,
       url: absUrl,
       directUrl: absUrl,
       embedUrl: absEmbed,
-      type: s.type || (s.isM3U8 ? 'hls' : 'mp4'),
-      isM3U8: Boolean(s.isM3U8 || s.type === 'hls'),
+      type: isTorrent ? 'torrent' : s.type || (s.isM3U8 ? 'hls' : 'mp4'),
+      isM3U8: !isTorrent && Boolean(s.isM3U8 || s.type === 'hls'),
       headers: s.headers || {},
       tracks: s.type === 'embed' ? [] : mergedTracks,
       intro: s.intro ?? null,
       outro: s.outro ?? null,
-      provider: s.providerName || s.provider,
+      provider: isTorrent ? 'torrent' : s.providerName || s.provider,
     })
   }
 

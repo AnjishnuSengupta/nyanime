@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { resolveAllProviders, resolveAnimeMetadata } from '@/lib/streaming/providers'
+import {
+  resolveAllProviders,
+  resolveAnimeMetadata,
+  resolveTorrentProvider,
+} from '@/lib/streaming/providers'
 import { isPositiveIntString } from '@/lib/streaming/ssrf-guard'
 import { fetchJimakuSubtitles } from '@/lib/streaming/subtitles'
 
@@ -37,9 +41,15 @@ export async function GET(
     })
 
     const subTargetId = meta.anilistId || anilistId
-    const [subRes, providerRes] = await Promise.allSettled([
+    const [subRes, providerRes, torrentRes] = await Promise.allSettled([
       safeEpisode ? fetchJimakuSubtitles(subTargetId, safeEpisode) : Promise.resolve([]),
       resolveAllProviders({
+        ...meta,
+        episodeNumber: epNum,
+        audioKind: audioType,
+        signal: req.signal,
+      }),
+      resolveTorrentProvider({
         ...meta,
         episodeNumber: epNum,
         audioKind: audioType,
@@ -49,9 +59,14 @@ export async function GET(
 
     let subtitleTracks = subRes.status === 'fulfilled' ? subRes.value : []
     const sources = providerRes.status === 'fulfilled' && Array.isArray(providerRes.value) ? providerRes.value : []
+    const torrentSources =
+      torrentRes.status === 'fulfilled' && Array.isArray(torrentRes.value) ? torrentRes.value : []
 
     const directApiSources = sources.filter(
-      (s) => s.type !== 'embed' && !String(s.url || '').includes('megaplay.buzz/stream/mal/')
+      (s) =>
+        s.type !== 'embed' &&
+        s.type !== 'torrent' &&
+        !String(s.url || '').includes('megaplay.buzz/stream/mal/')
     )
     const embedApiSources = sources.filter(
       (s) => s.type === 'embed' && !String(s.url || '').includes('megaplay.buzz/stream/mal/')
@@ -108,6 +123,7 @@ export async function GET(
               url: unwrappedUrl,
               headers: unwrappedHeaders,
             }
+            if (candidate.type === 'torrent') continue
             if (candidate.type === 'embed') {
               embedApiSources.push(candidate)
             } else if (!candidate.providerName || !providerSeen.has(candidate.providerName)) {
@@ -126,10 +142,19 @@ export async function GET(
       (a, b) => (b.score || 0) - (a.score || 0) || (a.latency || 99999) - (b.latency || 99999)
     )
 
-    const orderedSources = [...uniqueDirectSources, ...embedApiSources].map((src, idx) => ({
+    const orderedNormalSources = [...uniqueDirectSources, ...embedApiSources].map((src, idx) => ({
       ...src,
       quality: `Server ${idx + 1}`,
     }))
+
+    const normalizedTorrentSources = torrentSources.map((src) => ({
+      ...src,
+      quality: 'torrent',
+      providerName: 'torrent',
+    }))
+
+    // Keep torrent strictly separate from Server 1; it enters only after all normal servers fail or when user picks it
+    const orderedSources = [...orderedNormalSources, ...normalizedTorrentSources]
 
     return NextResponse.json({
       sources: orderedSources,

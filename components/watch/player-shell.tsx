@@ -29,7 +29,6 @@ import {
 } from 'lucide-react'
 import { Crosshairs } from '@/components/cel/motifs'
 import {
-  buildInstantMegaPlaySource,
   fetchPlaybackSources,
   toProxiedStreamUrl,
   type ClientStreamSource,
@@ -104,7 +103,6 @@ export function PlayerShell({
   const videoRef = useRef<HTMLVideoElement>(null)
   const hlsRef = useRef<HlsType | null>(null)
   const hlsActiveRef = useRef(false)
-  const triedDirectRef = useRef(false)
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const restoredProgressRef = useRef(false)
 
@@ -213,8 +211,29 @@ export function PlayerShell({
       isMovie,
       signal: controller.signal,
     })
-      .then((resolved) => {
+      .then(async (resolved) => {
         if (!active || controller.signal.aborted) return
+        if (resolved.length === 0 && audio === 'dub') {
+          const subFallback = await fetchPlaybackSources({
+            anilistId: animeId,
+            malId,
+            titleEn: titleEn || title,
+            titleRo: titleRo || title,
+            episode,
+            totalEpisodes,
+            audio: 'sub',
+            isMovie,
+            signal: controller.signal,
+          })
+          if (!active || controller.signal.aborted) return
+          if (subFallback.length > 0) {
+            setSources(subFallback)
+            setSourceIndex(0)
+            setGestureHud('Dub unavailable — playing Sub')
+            setTimeout(() => setGestureHud(null), 2500)
+            return
+          }
+        }
         if (resolved.length === 0) {
           setStage({ status: 'failed', label: 'No playable sources found for this episode.' })
           return
@@ -225,13 +244,7 @@ export function PlayerShell({
       .catch((err) => {
         if (!active || controller.signal.aborted) return
         if (err instanceof DOMException && err.name === 'AbortError') return
-        const fallbackEmbed = buildInstantMegaPlaySource({ malId, episode, audio })
-        if (fallbackEmbed) {
-          setSources([fallbackEmbed])
-          setSourceIndex(0)
-        } else {
-          setStage({ status: 'failed', label: 'Unable to reach streaming providers.' })
-        }
+        setStage({ status: 'failed', label: 'Unable to reach streaming providers.' })
       })
 
     return () => {
@@ -283,7 +296,6 @@ export function PlayerShell({
       return
     }
 
-    triedDirectRef.current = false
     hlsActiveRef.current = false
     if (retryTimerRef.current) {
       clearTimeout(retryTimerRef.current)
@@ -374,44 +386,6 @@ export function PlayerShell({
                   hlsRef.current.startLoad()
                 }
               }, 1500)
-              return
-            }
-
-            if (
-              !triedDirectRef.current &&
-              rawStreamUrl.startsWith('http') &&
-              rawStreamUrl !== proxiedSourceUrl
-            ) {
-              triedDirectRef.current = true
-              hls.destroy()
-              hlsRef.current = null
-
-              const directHls = new Hls({
-                maxBufferLength: 30,
-                maxBufferHole: 1.0,
-                enableWorker: true,
-                manifestLoadingTimeOut: 8000,
-                manifestLoadingMaxRetry: 2,
-                fetchSetup: (context, initParams) => {
-                  initParams.referrerPolicy = 'no-referrer'
-                  return new Request(context.url, initParams)
-                },
-              })
-              hlsRef.current = directHls
-              hlsActiveRef.current = true
-              directHls.loadSource(rawStreamUrl)
-              directHls.attachMedia(video)
-              directHls.on(Hls.Events.MANIFEST_PARSED, () => {
-                setStage({ status: 'ready', label: 'Ready' })
-                video.play().catch(() => {})
-              })
-              directHls.on(Hls.Events.ERROR, (_e2, d2) => {
-                if (!d2.fatal) return
-                directHls.destroy()
-                hlsRef.current = null
-                hlsActiveRef.current = false
-                failoverToNextSource()
-              })
               return
             }
 

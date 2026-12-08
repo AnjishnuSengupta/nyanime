@@ -47,11 +47,15 @@ export async function GET(
       }),
     ])
 
-    const subtitleTracks = subRes.status === 'fulfilled' ? subRes.value : []
+    let subtitleTracks = subRes.status === 'fulfilled' ? subRes.value : []
     const sources = providerRes.status === 'fulfilled' && Array.isArray(providerRes.value) ? providerRes.value : []
 
-    const directApiSources = sources.filter((s) => s.type !== 'embed')
-    const embedApiSources = sources.filter((s) => s.type === 'embed')
+    const directApiSources = sources.filter(
+      (s) => s.type !== 'embed' && !String(s.url || '').includes('megaplay.buzz/stream/mal/')
+    )
+    const embedApiSources = sources.filter(
+      (s) => s.type === 'embed' && !String(s.url || '').includes('megaplay.buzz/stream/mal/')
+    )
 
     const uniqueDirectSources = []
     const providerSeen = new Set<string>()
@@ -61,6 +65,61 @@ export async function GET(
         uniqueDirectSources.push(src)
         if (src.providerName) providerSeen.add(src.providerName)
       }
+    }
+
+    if (uniqueDirectSources.length === 0) {
+      try {
+        const relayRes = await fetch(
+          `https://backend.nyanime.qzz.io/api/anime/${encodeURIComponent(anilistId)}/playback?${sp.toString()}`,
+          { signal: AbortSignal.timeout(7000), cache: 'no-store' }
+        )
+        if (relayRes.ok) {
+          const relayData = (await relayRes.json()) as {
+            sources?: Array<(typeof directApiSources)[number]>
+            tracks?: typeof subtitleTracks
+          }
+          const relaySources = Array.isArray(relayData?.sources) ? relayData.sources : []
+          for (const raw of relaySources) {
+            if (!raw?.url || String(raw.url).includes('megaplay.buzz/stream/mal/')) continue
+            let unwrappedUrl = String(raw.url)
+            let unwrappedHeaders: Record<string, string> =
+              raw.headers && typeof raw.headers === 'object'
+                ? (raw.headers as Record<string, string>)
+                : {}
+            try {
+              const parsed = new URL(unwrappedUrl, 'https://backend.nyanime.qzz.io')
+              if (parsed.pathname === '/stream' && parsed.searchParams.get('url')) {
+                unwrappedUrl = parsed.searchParams.get('url')!
+                const hParam = parsed.searchParams.get('h')
+                if (hParam) {
+                  try {
+                    const pad = hParam.replace(/-/g, '+').replace(/_/g, '/')
+                    const decoded = JSON.parse(atob(pad)) as Record<string, string>
+                    if (decoded && typeof decoded === 'object') {
+                      unwrappedHeaders = decoded
+                    }
+                  } catch {}
+                }
+              }
+            } catch {}
+
+            const candidate: (typeof directApiSources)[number] = {
+              ...raw,
+              url: unwrappedUrl,
+              headers: unwrappedHeaders,
+            }
+            if (candidate.type === 'embed') {
+              embedApiSources.push(candidate)
+            } else if (!candidate.providerName || !providerSeen.has(candidate.providerName)) {
+              uniqueDirectSources.push(candidate)
+              if (candidate.providerName) providerSeen.add(candidate.providerName)
+            }
+          }
+          if (subtitleTracks.length === 0 && Array.isArray(relayData?.tracks)) {
+            subtitleTracks = relayData.tracks
+          }
+        }
+      } catch {}
     }
 
     uniqueDirectSources.sort(

@@ -200,6 +200,27 @@ export async function GET(req: NextRequest) {
 
   let workingReferer = referer
   let cachedM3U8Buf: Buffer | null = null
+  let viaRelay = target.hostname === 'backend.nyanime.qzz.io'
+
+  const tryRelayFallback = async () => {
+    if (viaRelay) return null
+    viaRelay = true
+    try {
+      const relayHeadersB64 = Buffer.from(
+        JSON.stringify({ ...safeCustomHeaders, Referer: workingReferer })
+      ).toString('base64')
+      const relayTarget = `https://backend.nyanime.qzz.io/stream?url=${encodeURIComponent(target.toString())}&h=${encodeURIComponent(relayHeadersB64)}`
+      const relayReqHeaders: Record<string, string> = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      }
+      if (range) relayReqHeaders['Range'] = range
+      const relayRes = await proxyRequest(relayTarget, relayReqHeaders)
+      if (relayRes.ok) return relayRes
+      relayRes.stream.resume()
+    } catch {}
+    return null
+  }
 
   try {
     let response = await proxyRequest(target.toString(), upstreamHeaders)
@@ -282,20 +303,26 @@ export async function GET(req: NextRequest) {
     }
 
     if (!response.ok) {
-      const isCdnBlock = response.status === 403 || response.status === 429
-      if (isVideoSegment && (response.status === 403 || response.status === 429 || response.status >= 500)) {
+      response.stream.resume()
+      const relayRes = await tryRelayFallback()
+      if (relayRes) {
+        response = relayRes
+      } else {
+        const isCdnBlock = response.status === 403 || response.status === 429
+        if (isVideoSegment && (response.status === 403 || response.status === 429 || response.status >= 500)) {
+          return NextResponse.json(
+            { error: 'Upstream CDN failure normalized to 503' },
+            { status: 503, headers: CORS_HEADERS }
+          )
+        }
         return NextResponse.json(
-          { error: 'Upstream CDN failure normalized to 503' },
-          { status: 503, headers: CORS_HEADERS }
+          { error: `Upstream error: ${response.statusText}`, status: response.status, cdnBlocked: isCdnBlock },
+          { status: response.status, headers: CORS_HEADERS }
         )
       }
-      return NextResponse.json(
-        { error: `Upstream error: ${response.statusText}`, status: response.status, cdnBlocked: isCdnBlock },
-        { status: response.status, headers: CORS_HEADERS }
-      )
     }
 
-    const contentType = response.contentType || ''
+    let contentType = response.contentType || ''
     let preReadChunk: Buffer | null = null
 
     if (
@@ -314,10 +341,19 @@ export async function GET(req: NextRequest) {
       }
       if (!isDisguisedTs) {
         response.stream.resume()
-        return NextResponse.json(
-          { error: 'Upstream returned HTML instead of media' },
-          { status: 502, headers: CORS_HEADERS }
-        )
+        const relayRes = await tryRelayFallback()
+        const relayCt = (relayRes?.contentType || '').toLowerCase()
+        if (relayRes && !relayCt.includes('text/html') && !relayCt.includes('application/xhtml+xml')) {
+          response = relayRes
+          contentType = relayRes.contentType || ''
+          preReadChunk = null
+        } else {
+          if (relayRes) relayRes.stream.resume()
+          return NextResponse.json(
+            { error: 'Upstream returned HTML instead of media' },
+            { status: 502, headers: CORS_HEADERS }
+          )
+        }
       }
     }
 
@@ -397,9 +433,17 @@ export async function GET(req: NextRequest) {
       return `${baseUrl}${uri}`
     }
 
+    const rewriteUri = (uri: string): string => {
+      if (uri.startsWith('/stream?')) return uri
+      if (uri.startsWith('https://backend.nyanime.qzz.io/stream?')) {
+        return uri.slice('https://backend.nyanime.qzz.io'.length)
+      }
+      return `${proxyBase}url=${encodeURIComponent(toAbsolute(uri))}&h=${headersB64}`
+    }
+
     const firstPass = textStr.replace(/URI="([^"]+)"/g, (_match, uri: string) => {
       try {
-        return `URI="${proxyBase}url=${encodeURIComponent(toAbsolute(uri))}&h=${headersB64}"`
+        return `URI="${rewriteUri(uri)}"`
       } catch {
         return `URI="${uri}"`
       }
@@ -410,7 +454,7 @@ export async function GET(req: NextRequest) {
       .map((line) => {
         const trimmed = line.trim()
         if (!trimmed || trimmed.startsWith('#')) return line
-        return `${proxyBase}url=${encodeURIComponent(toAbsolute(trimmed))}&h=${headersB64}`
+        return rewriteUri(trimmed)
       })
       .join('\n')
 

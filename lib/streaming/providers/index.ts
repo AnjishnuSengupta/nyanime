@@ -8,6 +8,7 @@ import * as hianime from './hianime'
 import * as shonen from './shonen'
 import * as animeheaven from './animeheaven'
 import * as vidsrc from './vidsrc'
+import { fetchAniZipEpisodeDetails } from '../../metadata-fallback'
 import { providerFetch } from './http'
 import type { ProviderContext, ProviderTitleContext } from './match'
 import type { ProviderStreamSource } from './zokoanime'
@@ -25,7 +26,7 @@ const metadataCache = new Map<string, { data: CanonicalMetadata; ts: number }>()
 const METADATA_CACHE_TTL = 60 * 60 * 1000
 
 const providerCache = new Map<string, { data: ProviderStreamSource[]; ts: number }>()
-const PROVIDER_CACHE_TTL = 10 * 60 * 1000
+const PROVIDER_CACHE_TTL = 90 * 1000
 
 export interface CanonicalMetadata {
   anilistId: number | null
@@ -143,7 +144,36 @@ export async function resolveAnimeMetadata(
       }
     }
   } catch {
-    // Fall through to fallback metadata
+    // Fall through to AniZip + fallback metadata
+  }
+
+  // Enrich with AniZip when AniList GraphQL is unreachable (e.g., Cloudflare Workers WAF 403)
+  try {
+    const { aniZip } = await fetchAniZipEpisodeDetails(numId)
+    if (aniZip?.mappings) {
+      const m = aniZip.mappings
+      const titles = aniZip.titles || {}
+      const fmt = String(m.type || fallback.format || (fallback.isMovie ? 'MOVIE' : 'TV')).toUpperCase()
+      const result: CanonicalMetadata = {
+        anilistId: m.anilist_id || numId,
+        malId: m.mal_id || (fallback.malId ? Number(fallback.malId) : null),
+        titles: {
+          english: titles.en || String(fallback.titleEn || fallback.title || ''),
+          romaji: titles['x-jat'] || String(fallback.titleRo || fallback.titleEn || ''),
+          native: titles.ja || '',
+          synonyms: [],
+        },
+        year: fallback.year ? Number(fallback.year) : null,
+        episodeCount: aniZip.episodeCount || (fallback.episodeCount ? Number(fallback.episodeCount) : null),
+        format: fmt,
+        season: null,
+        isMovie: fmt === 'MOVIE' || Boolean(fallback.isMovie),
+      }
+      metadataCache.set(cacheKey, { data: result, ts: Date.now() })
+      return result
+    }
+  } catch {
+    // Ignore AniZip failure and return base fallback
   }
 
   return getFallbackMeta(numId, fallback)

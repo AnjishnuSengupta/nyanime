@@ -113,22 +113,10 @@ export interface FetchPlaybackParams {
 }
 
 export function buildInstantMegaPlaySource(
-  params: Pick<FetchPlaybackParams, 'malId' | 'episode' | 'audio'>
+  _params: Pick<FetchPlaybackParams, 'malId' | 'episode' | 'audio'>
 ): ClientStreamSource | null {
-  if (!params.malId || !params.episode) return null
-  const lang = params.audio === 'dub' ? 'dub' : 'sub'
-  const embedUrl = `https://megaplay.buzz/stream/mal/${params.malId}/${params.episode}/${lang}`
-  return {
-    id: `megaplay-${params.malId}-${params.episode}-${lang}`,
-    label: 'Server 1',
-    url: embedUrl,
-    embedUrl,
-    type: 'embed',
-    isM3U8: false,
-    headers: {},
-    tracks: [],
-    provider: 'megaplay',
-  }
+  // Legacy MegaPlay /stream/mal/* now returns HTTP 410 Gone; never auto-fallback to dead 410 embeds.
+  return null
 }
 
 interface RawBackendPlaybackResponse {
@@ -210,13 +198,5 @@ export async function fetchPlaybackSources(
     })
   }
 
-  // Direct streams first (Server 1..N), followed by MegaPlay fallback if available
-  const megaPlay = buildInstantMegaPlaySource(params)
-  if (mapped.length === 0 && megaPlay) {
-    return [megaPlay]
-  }
-  if (megaPlay) {
-    mapped.push({ ...megaPlay, label: `Server ${mapped.length + 1}` })
-  }
   return mapped
 }

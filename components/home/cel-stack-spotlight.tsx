@@ -323,12 +323,12 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
         >
           <div
             ref={stageRef}
-            className="absolute inset-0 [transform-style:preserve-3d]"
+            className="absolute inset-0"
             style={{ '--tint': tint } as React.CSSProperties}
           >
-            {/* Plane A: background painting, outside the rotating stack so its edges never show */}
+            {/* Plane A: background painting, kept in a flat z-0 layer so 3D cels can never rotate behind it */}
             <div
-              className="grain absolute inset-[-6%]"
+              className="grain absolute inset-[-6%] z-0"
               style={{
                 transform:
                   'translate3d(calc(var(--px,0) * -10px), calc(var(--py,0) * -6px + var(--exit,0) * 90px), 0) scale(calc(1.08 + var(--explode,0) * 0.06))',
@@ -367,156 +367,154 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
               />
             </div>
 
-            {/* The rotating 3D cel stack: planes B & C only (keeps text crisp outside 3D perspective scaling) */}
-            <div
-              className="absolute inset-0 z-10 [transform-style:preserve-3d]"
-              style={{
-                transform:
-                  'rotateX(calc(var(--py,0) * -6deg)) rotateY(calc(var(--px,0) * 10deg - var(--explode,0) * 22deg)) translate3d(0, calc(var(--drop,0) * 26% + var(--exit,0) * 8%), 0) scale(calc(1 - var(--drop,0) * 0.3))',
-              }}
-            >
-              <AnimatePresence initial={false}>
-                <motion.div
-                  key={item.id}
-                  variants={slide}
-                  initial="enter"
-                  animate="center"
-                  exit="exit"
-                  className="pointer-events-none absolute inset-0 [transform-style:preserve-3d]"
-                >
-                  {/* Plane C: effects cel */}
-                  <div
-                    className="absolute inset-y-0 right-0 w-full lg:w-[62%] [transform-style:preserve-3d]"
-                    style={{
-                      transform:
-                        'translate3d(calc(var(--px,0) * 24px), calc(var(--py,0) * 16px), 0) translateZ(calc(60px + var(--explode,0) * 180px))',
-                    }}
+            {/* The rotating 3D cel stack: planes B, C, and D move together cleanly in 3D above Plane A */}
+            <div className="absolute inset-0 z-10 [perspective:1800px]">
+              <div
+                className="absolute inset-0 [transform-style:preserve-3d]"
+                style={{
+                  transform:
+                    'rotateX(calc(var(--py,0) * -5deg)) rotateY(calc(var(--px,0) * 8deg - var(--explode,0) * 20deg)) translate3d(0, calc(var(--drop,0) * 24% + var(--exit,0) * 8%), 0) scale(calc(1 - var(--drop,0) * 0.28))',
+                }}
+              >
+                <AnimatePresence initial={false}>
+                  <motion.div
+                    key={item.id}
+                    variants={slide}
+                    initial="enter"
+                    animate="center"
+                    exit="exit"
+                    className="pointer-events-none absolute inset-0 [transform-style:preserve-3d]"
                   >
-                    <motion.div variants={v} className="absolute inset-0 overflow-hidden" style={{ transformOrigin: '0% 0%' }}>
-                      <div className="speedlines" />
-                      <div className="dust" />
-                    </motion.div>
-                  </div>
-
-                  {/* Plane B: character cel (poster) */}
-                  <div className="absolute inset-x-0 top-[calc(4.5rem+env(safe-area-inset-top))] flex justify-center [transform-style:preserve-3d] lg:inset-y-0 lg:left-auto lg:right-[8%] lg:top-0 lg:items-center">
+                    {/* Plane C: effects cel */}
                     <div
-                      className="[transform-style:preserve-3d]"
+                      className="absolute inset-y-0 right-0 w-full lg:w-[62%] [transform-style:preserve-3d]"
                       style={{
                         transform:
-                          'translate3d(calc(var(--px,0) * 14px), calc(var(--py,0) * 10px), 0) translateZ(calc(var(--explode,0) * 40px))',
+                          'translate3d(calc(var(--px,0) * 22px), calc(var(--py,0) * 14px), 0) translateZ(calc(24px + var(--explode,0) * 150px))',
                       }}
                     >
-                      <motion.div
-                        variants={v}
-                        style={{ transformOrigin: '0% 0%' }}
-                        className="relative aspect-[2/3] w-[min(58vw,29svh)] overflow-hidden rounded-lg bg-[#161B22] shadow-[18px_28px_50px_-20px_rgb(0_0_0/0.85)] lg:w-[clamp(220px,21vw,340px)]"
-                      >
-                        {item.coverImage.extraLarge ? (
-                          <Image
-                            src={item.coverImage.extraLarge}
-                            alt={`${title} poster`}
-                            fill
-                            priority={index === 0}
-                            sizes="(min-width: 1024px) 22vw, 60vw"
-                            className="object-cover"
-                          />
-                        ) : null}
-                        <div
-                          aria-hidden
-                          className="absolute inset-0 mix-blend-screen"
-                          style={{
-                            background:
-                              'radial-gradient(circle at calc(50% + var(--px,0) * 45%) calc(28% + var(--py,0) * 30%), rgb(255 255 255 / 0.22), transparent 46%)',
-                          }}
-                        />
-                        <div
-                          aria-hidden
-                          className="absolute inset-0 rounded-lg"
-                          style={{ boxShadow: `inset 0 1px 0 rgb(236 232 223 / 0.35), inset 0 0 0 1px ${tint}44` }}
-                        />
+                      <motion.div variants={v} className="absolute inset-0 overflow-hidden" style={{ transformOrigin: '0% 0%' }}>
+                        <div className="speedlines" />
+                        <div className="dust" />
                       </motion.div>
                     </div>
-                  </div>
-                </motion.div>
-              </AnimatePresence>
-            </div>
 
-            {/* Plane D: crisp 2D parallax title cel (outside preserve-3d/translateZ so typography stays razor-sharp and never occluded) */}
-            <div className="pointer-events-none absolute inset-x-0 bottom-[calc(11.5rem+env(safe-area-inset-bottom))] z-20 px-4 lg:top-16 lg:bottom-24 lg:left-[7vw] lg:right-auto lg:flex lg:w-[min(640px,46vw)] lg:items-center lg:px-0">
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.div
-                  key={item.id}
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0, transition: { duration: 0.4, ease: [0.22, 1, 0.36, 1] } }}
-                  exit={{ opacity: 0, y: -8, transition: { duration: 0.2 } }}
-                  style={{
-                    transform:
-                      'translate3d(calc(var(--px,0) * 14px - var(--explode,0) * 10vw), calc(var(--py,0) * 8px + var(--exit,0) * 32px), 0)',
-                    opacity: 'calc(1 - max(0, (var(--explode,0) - 0.15) * 1.15) - var(--exit,0))',
-                  }}
-                >
-                  <div className="pointer-events-auto relative flex flex-col gap-3 text-[#ECE8DF] lg:gap-4">
-                    <div
-                      aria-hidden
-                      className="absolute -inset-x-10 -inset-y-12 -z-10"
-                      style={{
-                        background: 'radial-gradient(closest-side, rgb(13 16 20 / 0.84), transparent)',
-                      }}
-                    />
-                    {item.title.native ? (
-                      <p lang="ja" className="truncate text-sm text-[#ECE8DF]/80">
-                        {item.title.native}
-                      </p>
-                    ) : null}
-                    <h2
-                      className={cn(
-                        'line-clamp-3 font-display font-extrabold tracking-tight text-[#ECE8DF] text-balance [font-stretch:100%] lg:[font-stretch:125%]',
-                        titleSize,
-                        'leading-[1.02]',
-                      )}
-                    >
-                      {title}
-                    </h2>
-                    <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[#ECE8DF]/85 tabular">
-                      {score ? (
-                        <span className="flex items-center gap-1 text-[#ECE8DF]">
-                          <Star className="size-3.5 fill-current" aria-hidden />
-                          <span className="sr-only">Score</span>
-                          {score}
-                        </span>
-                      ) : null}
-                      {item.genres.slice(0, 2).map((g) => (
-                        <span key={g}>{g}</span>
-                      ))}
-                      {item.seasonYear ? <span>{item.seasonYear}</span> : null}
-                      {item.episodes ? <span>{item.episodes} eps</span> : null}
-                      {formatLabel(item.format) ? (
-                        <span className="rounded-sm border border-[#ECE8DF]/25 px-1.5">{formatLabel(item.format)}</span>
-                      ) : null}
-                    </p>
-                    <p className="line-clamp-2 max-w-prose text-sm leading-relaxed text-[#ECE8DF]/85 md:text-base">
-                      {shortDescription(item.description)}
-                    </p>
-                    <div className="mt-1 flex gap-3">
-                      <Link
-                        href={`/watch/${item.id}/${watchEp}`}
-                        className="press flex h-12 flex-1 items-center justify-center gap-2 rounded-md bg-blueline px-6 font-medium text-[var(--on-blueline)] transition-colors hover:bg-blueline/90 lg:flex-none"
+                    {/* Plane B: character cel (small 3D poster on the right) */}
+                    <div className="absolute inset-x-0 top-[calc(4.5rem+env(safe-area-inset-top))] flex justify-center [transform-style:preserve-3d] lg:inset-y-0 lg:left-auto lg:right-[8%] lg:top-0 lg:items-center">
+                      <div
+                        className="[transform-style:preserve-3d]"
+                        style={{
+                          transform:
+                            'translate3d(calc(var(--px,0) * 14px), calc(var(--py,0) * 10px), 0) translateZ(calc(36px + var(--explode,0) * 55px))',
+                          backfaceVisibility: 'hidden',
+                        }}
                       >
-                        <Play className="size-4 fill-current" aria-hidden />
-                        {watchLabel}
-                      </Link>
-                      <Link
-                        href={`/anime/${item.id}`}
-                        className="press flex h-12 flex-1 items-center justify-center gap-2 rounded-md border border-[#ECE8DF]/35 bg-[#0D1014]/55 px-6 font-medium text-[#ECE8DF] transition-colors hover:border-[#ECE8DF]/70 lg:flex-none"
-                      >
-                        <Info className="size-4" aria-hidden />
-                        Details
-                      </Link>
+                        <motion.div
+                          variants={v}
+                          style={{ transformOrigin: '0% 0%' }}
+                          className="relative aspect-[2/3] w-[min(58vw,29svh)] overflow-hidden rounded-lg bg-[#161B22] shadow-[18px_28px_50px_-20px_rgb(0_0_0/0.85)] lg:w-[clamp(220px,21vw,340px)]"
+                        >
+                          {item.coverImage.extraLarge ? (
+                            <Image
+                              src={item.coverImage.extraLarge}
+                              alt={`${title} poster`}
+                              fill
+                              priority={index === 0}
+                              sizes="(min-width: 1024px) 22vw, 60vw"
+                              className="object-cover"
+                            />
+                          ) : null}
+                          <div
+                            aria-hidden
+                            className="absolute inset-0 mix-blend-screen"
+                            style={{
+                              background:
+                                'radial-gradient(circle at calc(50% + var(--px,0) * 45%) calc(28% + var(--py,0) * 30%), rgb(255 255 255 / 0.22), transparent 46%)',
+                            }}
+                          />
+                          <div
+                            aria-hidden
+                            className="absolute inset-0 rounded-lg"
+                            style={{ boxShadow: `inset 0 1px 0 rgb(236 232 223 / 0.35), inset 0 0 0 1px ${tint}44` }}
+                          />
+                        </motion.div>
+                      </div>
                     </div>
-                  </div>
-                </motion.div>
-              </AnimatePresence>
+
+                    {/* Plane D: laid-back 3D title & description cel, tilted together with the poster without aggressive Z blur */}
+                    <div className="absolute inset-x-0 bottom-[calc(11.5rem+env(safe-area-inset-bottom))] px-4 [transform-style:preserve-3d] lg:top-16 lg:bottom-24 lg:left-[6vw] lg:right-auto lg:flex lg:w-[min(560px,42vw)] lg:items-center lg:px-0">
+                      <div
+                        style={{
+                          transform:
+                            'translate3d(calc(var(--px,0) * 19px - var(--explode,0) * 11vw), calc(var(--py,0) * 12px + var(--exit,0) * 44px), 0) translateZ(calc(48px + var(--explode,0) * 140px))',
+                          opacity: 'calc(1 - max(0, (var(--explode,0) - 0.15) * 1.15) - var(--exit,0))',
+                          backfaceVisibility: 'hidden',
+                        }}
+                      >
+                        <motion.div variants={v} className="pointer-events-auto relative flex flex-col gap-3 text-[#ECE8DF] antialiased lg:gap-4">
+                          <div
+                            aria-hidden
+                            className="absolute -inset-x-10 -inset-y-12 -z-10"
+                            style={{
+                              background: 'radial-gradient(closest-side, rgb(13 16 20 / 0.84), transparent)',
+                            }}
+                          />
+                          {item.title.native ? (
+                            <p lang="ja" className="truncate text-sm text-[#ECE8DF]/80">
+                              {item.title.native}
+                            </p>
+                          ) : null}
+                          <h2
+                            className={cn(
+                              'line-clamp-3 font-display font-extrabold tracking-tight text-[#ECE8DF] text-balance [font-stretch:100%] lg:[font-stretch:125%]',
+                              titleSize,
+                              'leading-[1.02]',
+                            )}
+                          >
+                            {title}
+                          </h2>
+                          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[#ECE8DF]/85 tabular">
+                            {score ? (
+                              <span className="flex items-center gap-1 text-[#ECE8DF]">
+                                <Star className="size-3.5 fill-current" aria-hidden />
+                                <span className="sr-only">Score</span>
+                                {score}
+                              </span>
+                            ) : null}
+                            {item.genres.slice(0, 2).map((g) => (
+                              <span key={g}>{g}</span>
+                            ))}
+                            {item.seasonYear ? <span>{item.seasonYear}</span> : null}
+                            {item.episodes ? <span>{item.episodes} eps</span> : null}
+                            {formatLabel(item.format) ? (
+                              <span className="rounded-sm border border-[#ECE8DF]/25 px-1.5">{formatLabel(item.format)}</span>
+                            ) : null}
+                          </p>
+                          <p className="line-clamp-2 max-w-prose text-sm leading-relaxed text-[#ECE8DF]/85 md:text-base">
+                            {shortDescription(item.description)}
+                          </p>
+                          <div className="mt-1 flex gap-3">
+                            <Link
+                              href={`/watch/${item.id}/${watchEp}`}
+                              className="press flex h-12 flex-1 items-center justify-center gap-2 rounded-md bg-blueline px-6 font-medium text-[var(--on-blueline)] transition-colors hover:bg-blueline/90 lg:flex-none"
+                            >
+                              <Play className="size-4 fill-current" aria-hidden />
+                              {watchLabel}
+                            </Link>
+                            <Link
+                              href={`/anime/${item.id}`}
+                              className="press flex h-12 flex-1 items-center justify-center gap-2 rounded-md border border-[#ECE8DF]/35 bg-[#0D1014]/55 px-6 font-medium text-[#ECE8DF] transition-colors hover:border-[#ECE8DF]/70 lg:flex-none"
+                            >
+                              <Info className="size-4" aria-hidden />
+                              Details
+                            </Link>
+                          </div>
+                        </motion.div>
+                      </div>
+                    </div>
+                  </motion.div>
+                </AnimatePresence>
+              </div>
             </div>
           </div>
         </div>

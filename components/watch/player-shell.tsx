@@ -1,0 +1,1423 @@
+'use client'
+
+import type HlsType from 'hls.js'
+import Image from 'next/image'
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import {
+  AlertTriangle,
+  Captions,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  FastForward,
+  Gauge,
+  Lightbulb,
+  Maximize,
+  Pause,
+  PictureInPicture2,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  RotateCw,
+  Sliders,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react'
+import { Crosshairs } from '@/components/cel/motifs'
+import {
+  buildInstantMegaPlaySource,
+  fetchPlaybackSources,
+  toProxiedStreamUrl,
+  type ClientStreamSource,
+} from '@/lib/streaming/client'
+import { useUserState, userActions } from '@/lib/user-store'
+import { cn } from '@/lib/utils'
+
+const SPEEDS = [0.5, 1, 1.25, 1.5, 2] as const
+
+const SHORTCUTS: [string, string][] = [
+  ['Space / K', 'Play or pause'],
+  ['J / L', 'Back or forward 10s'],
+  ['Left / Right', 'Seek 5s'],
+  ['0 - 9', 'Jump 0% to 90%'],
+  ['F', 'Fullscreen'],
+  ['M', 'Mute'],
+  ['N', 'Next episode'],
+  ['Shift + ?', 'This sheet'],
+]
+
+type StageStatus = 'connecting' | 'buffering' | 'ready' | 'failed'
+
+function formatClock(seconds: number) {
+  const s = Math.max(0, Math.floor(seconds))
+  const m = Math.floor(s / 60)
+  const rem = s % 60
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`
+}
+
+export function PlayerShell({
+  animeId,
+  malId,
+  poster,
+  cover,
+  color,
+  title,
+  titleEn,
+  titleRo,
+  totalEpisodes,
+  isMovie,
+  episode,
+  episodeTitle,
+  durationMin,
+  prevHref,
+  nextHref,
+}: {
+  animeId: number
+  malId?: number | null
+  poster: string | null
+  cover: string | null
+  color: string | null
+  title: string
+  titleEn?: string | null
+  titleRo?: string | null
+  totalEpisodes?: number | null
+  isMovie?: boolean
+  episode: number
+  episodeTitle: string | null
+  durationMin: number | null
+  prevHref: string | null
+  nextHref: string | null
+}) {
+  const router = useRouter()
+  const userState = useUserState()
+  const saved = userState.progress[animeId]
+  const initialTime = saved && saved.episode === episode ? saved.currentTime : 0
+  const fallbackTotal = (durationMin ?? 24) * 60
+
+  const frameRef = useRef<HTMLDivElement>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const hlsRef = useRef<HlsType | null>(null)
+  const hlsActiveRef = useRef(false)
+  const triedDirectRef = useRef(false)
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const restoredProgressRef = useRef(false)
+
+  const [sources, setSources] = useState<ClientStreamSource[]>([])
+  const [sourceIndex, setSourceIndex] = useState(0)
+  const [resolveAttempt, setResolveAttempt] = useState(0)
+
+  const [playing, setPlaying] = useState(false)
+  const [durationSec, setDurationSec] = useState(fallbackTotal)
+  const [currentTime, setCurrentTime] = useState(initialTime)
+  const [volume, setVolume] = useState(0.85)
+  const [muted, setMuted] = useState(false)
+  const [brightness, setBrightness] = useState(1)
+  const [speed, setSpeed] = useState<number>(1)
+  const [boost2x, setBoost2x] = useState(false)
+
+  const [qualityOptions, setQualityOptions] = useState<Array<{ label: string; level: number }>>([
+    { label: 'Auto', level: -1 },
+  ])
+  const [selectedLevel, setSelectedLevel] = useState<number>(-1)
+  const [subtitle, setSubtitle] = useState<string>('English')
+  const [stage, setStage] = useState<{ status: StageStatus; label: string }>({
+    status: 'connecting',
+    label: 'Resolving stream sources...',
+  })
+
+  const [idle, setIdle] = useState(false)
+  const [openMenu, setOpenMenu] = useState<'cc' | 'quality' | 'speed' | null>(null)
+  const [help, setHelp] = useState(false)
+  const [reportOpen, setReportOpen] = useState(false)
+  const [reportNote, setReportNote] = useState('')
+  const [reportSent, setReportSent] = useState(false)
+  const [lightsOff, setLightsOff] = useState(false)
+  const [ripple, setRipple] = useState<{ side: 'left' | 'right'; key: number } | null>(null)
+  const [gestureHud, setGestureHud] = useState<string | null>(null)
+  const [nextCountdown, setNextCountdown] = useState<number | null>(null)
+  const [nextCancelled, setNextCancelled] = useState(false)
+
+  const idleTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const lastTap = useRef<{ time: number; side: 'left' | 'right' }>({ time: 0, side: 'left' })
+  const holdTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const touchStart = useRef<{ x: number; y: number; vol: number; bri: number; active: boolean } | null>(null)
+  const completedSent = useRef(false)
+  const lastSavedTickRef = useRef(0)
+
+  const audio = userState.playback.audio
+  const dub = audio === 'dub'
+  const autoNext = userState.playback.autoNext
+  const skipIntroEnabled = userState.playback.skipIntro
+
+  const currentSource = sources[sourceIndex] ?? null
+  const isEmbed = currentSource?.type === 'embed'
+  const total = durationSec > 0 ? durationSec : fallbackTotal
+
+  const hasProviderIntro =
+    Boolean(currentSource?.intro) &&
+    Number.isFinite(currentSource?.intro?.end) &&
+    (currentSource?.intro?.end ?? 0) > (currentSource?.intro?.start ?? 0) + 5
+  const introStart = hasProviderIntro ? Math.max(0, currentSource!.intro!.start) : 5
+  const introEnd = hasProviderIntro
+    ? Math.min(total > 10 ? total - 5 : currentSource!.intro!.end, currentSource!.intro!.end)
+    : Math.min(90, Math.round(total * 0.12))
+
+  const hasProviderOutro =
+    Boolean(currentSource?.outro) &&
+    Number.isFinite(currentSource?.outro?.end) &&
+    (currentSource?.outro?.end ?? 0) > (currentSource?.outro?.start ?? 0) + 5
+  const outroStart = hasProviderOutro
+    ? Math.max(introEnd + 15, currentSource!.outro!.start)
+    : Math.max(introEnd + 30, total - 95)
+  const outroEnd = hasProviderOutro
+    ? Math.min(total - 2, currentSource!.outro!.end)
+    : Math.max(outroStart + 10, total - 5)
+
+  // Reset restoration flags when episode switches
+  useEffect(() => {
+    restoredProgressRef.current = false
+    completedSent.current = false
+    lastSavedTickRef.current = 0
+    setCurrentTime(initialTime)
+    setDurationSec(fallbackTotal)
+    setNextCancelled(false)
+    setNextCountdown(null)
+    setPlaying(false)
+  }, [animeId, episode, fallbackTotal, initialTime])
+
+  // Orchestrate playback sources with AbortController on rapid episode/audio switching
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+
+    setSources([])
+    setSourceIndex(0)
+    setStage({ status: 'connecting', label: 'Resolving stream sources...' })
+    setQualityOptions([{ label: 'Auto', level: -1 }])
+    setSelectedLevel(-1)
+
+    fetchPlaybackSources({
+      anilistId: animeId,
+      malId,
+      titleEn: titleEn || title,
+      titleRo: titleRo || title,
+      episode,
+      totalEpisodes,
+      audio,
+      isMovie,
+      signal: controller.signal,
+    })
+      .then((resolved) => {
+        if (!active || controller.signal.aborted) return
+        if (resolved.length === 0) {
+          setStage({ status: 'failed', label: 'No playable sources found for this episode.' })
+          return
+        }
+        setSources(resolved)
+        setSourceIndex(0)
+      })
+      .catch((err) => {
+        if (!active || controller.signal.aborted) return
+        if (err instanceof DOMException && err.name === 'AbortError') return
+        const fallbackEmbed = buildInstantMegaPlaySource({ malId, episode, audio })
+        if (fallbackEmbed) {
+          setSources([fallbackEmbed])
+          setSourceIndex(0)
+        } else {
+          setStage({ status: 'failed', label: 'Unable to reach streaming providers.' })
+        }
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [animeId, malId, title, titleEn, titleRo, episode, totalEpisodes, audio, isMovie, resolveAttempt])
+
+  const failoverToNextSource = useCallback(() => {
+    if (sourceIndex + 1 < sources.length) {
+      setSourceIndex((idx) => idx + 1)
+    } else {
+      setStage({ status: 'failed', label: 'All servers exhausted. Retry or switch Sub/Dub.' })
+    }
+  }, [sourceIndex, sources.length])
+
+  const rawStreamUrl = currentSource?.directUrl || currentSource?.url || ''
+  const proxiedSourceUrl = useMemo(() => {
+    if (!currentSource || isEmbed) return ''
+    return toProxiedStreamUrl(rawStreamUrl, currentSource.headers)
+  }, [currentSource, isEmbed, rawStreamUrl])
+
+  const availableTracks = useMemo(() => {
+    if (!currentSource || isEmbed) return []
+    return currentSource.tracks.map((t) => ({
+      lang: t.lang,
+      src: toProxiedStreamUrl(t.url, currentSource.headers, true),
+    }))
+  }, [currentSource, isEmbed])
+
+  const subtitleOptions = useMemo(() => {
+    const langs = availableTracks.map((t) => t.lang)
+    return ['Off', ...Array.from(new Set(langs))]
+  }, [availableTracks])
+
+  useEffect(() => {
+    if (subtitle !== 'Off' && subtitleOptions.length > 1 && !subtitleOptions.includes(subtitle)) {
+      setSubtitle(subtitleOptions[1])
+    }
+  }, [subtitle, subtitleOptions])
+
+  // Initialize HLS.js or native <video> source
+  useEffect(() => {
+    const video = videoRef.current
+    if (!currentSource || isEmbed || !video || !proxiedSourceUrl) {
+      if (isEmbed) {
+        setStage({ status: 'ready', label: 'Ready' })
+      }
+      return
+    }
+
+    triedDirectRef.current = false
+    hlsActiveRef.current = false
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = null
+    }
+    if (hlsRef.current) {
+      hlsRef.current.destroy()
+      hlsRef.current = null
+    }
+
+    setStage({ status: 'buffering', label: `Connecting to ${currentSource.label}...` })
+    setQualityOptions([{ label: 'Auto', level: -1 }])
+    setSelectedLevel(-1)
+
+    const isHlsSource = currentSource.isM3U8 || currentSource.type === 'hls' || rawStreamUrl.includes('.m3u8')
+
+    if (!isHlsSource) {
+      video.src = proxiedSourceUrl
+      video.load()
+      return () => {
+        video.removeAttribute('src')
+        video.load()
+      }
+    }
+
+    let cancelled = false
+
+    const initHls = async () => {
+      const { default: Hls } = await import('hls.js')
+      if (cancelled) return
+
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          maxBufferLength: 30,
+          maxMaxBufferLength: 120,
+          maxBufferSize: 120 * 1000 * 1000,
+          maxBufferHole: 1.0,
+          nudgeOffset: 0.2,
+          nudgeMaxRetry: 10,
+          enableWorker: true,
+          startLevel: -1,
+          fragLoadingTimeOut: 15000,
+          fragLoadingMaxRetry: 5,
+          fragLoadingRetryDelay: 1500,
+          manifestLoadingTimeOut: 10000,
+          manifestLoadingMaxRetry: 3,
+          manifestLoadingRetryDelay: 1500,
+          levelLoadingTimeOut: 10000,
+          levelLoadingMaxRetry: 3,
+        })
+
+        hlsRef.current = hls
+        hlsActiveRef.current = true
+        hls.loadSource(proxiedSourceUrl)
+        hls.attachMedia(video)
+
+        let fatalRecoveryAttempts = 0
+        let fragParsingFatals = 0
+
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          const levels = hls.levels
+            .map((lvl, idx) => ({
+              label: lvl.height ? `${lvl.height}p` : `Level ${idx + 1}`,
+              level: idx,
+            }))
+            .reverse()
+          setQualityOptions([{ label: 'Auto', level: -1 }, ...levels])
+          setStage({ status: 'ready', label: 'Ready' })
+          if (!restoredProgressRef.current && initialTime > 2) {
+            restoredProgressRef.current = true
+            video.currentTime = initialTime
+          }
+          video.play().catch(() => {})
+        })
+
+        hls.on(Hls.Events.ERROR, (_ev, data) => {
+          if (data.details === 'bufferSeekOverHole') return
+          if (!data.fatal) return
+
+          fatalRecoveryAttempts += 1
+          if (data.details === 'fragParsingError') fragParsingFatals += 1
+
+          if (data.details === 'manifestLoadError') {
+            if (fatalRecoveryAttempts <= 1) {
+              retryTimerRef.current = setTimeout(() => {
+                retryTimerRef.current = null
+                if (hlsActiveRef.current && hlsRef.current) {
+                  hlsRef.current.startLoad()
+                }
+              }, 1500)
+              return
+            }
+
+            if (
+              !triedDirectRef.current &&
+              rawStreamUrl.startsWith('http') &&
+              rawStreamUrl !== proxiedSourceUrl
+            ) {
+              triedDirectRef.current = true
+              hls.destroy()
+              hlsRef.current = null
+
+              const directHls = new Hls({
+                maxBufferLength: 30,
+                maxBufferHole: 1.0,
+                enableWorker: true,
+                manifestLoadingTimeOut: 8000,
+                manifestLoadingMaxRetry: 2,
+                fetchSetup: (context, initParams) => {
+                  initParams.referrerPolicy = 'no-referrer'
+                  return new Request(context.url, initParams)
+                },
+              })
+              hlsRef.current = directHls
+              hlsActiveRef.current = true
+              directHls.loadSource(rawStreamUrl)
+              directHls.attachMedia(video)
+              directHls.on(Hls.Events.MANIFEST_PARSED, () => {
+                setStage({ status: 'ready', label: 'Ready' })
+                video.play().catch(() => {})
+              })
+              directHls.on(Hls.Events.ERROR, (_e2, d2) => {
+                if (!d2.fatal) return
+                directHls.destroy()
+                hlsRef.current = null
+                hlsActiveRef.current = false
+                failoverToNextSource()
+              })
+              return
+            }
+
+            hls.destroy()
+            hlsRef.current = null
+            hlsActiveRef.current = false
+            failoverToNextSource()
+            return
+          }
+
+          if (fatalRecoveryAttempts > 2 || (data.details === 'fragParsingError' && fragParsingFatals > 0)) {
+            hls.destroy()
+            hlsRef.current = null
+            hlsActiveRef.current = false
+            failoverToNextSource()
+            return
+          }
+
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            hls.startLoad()
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError()
+          } else {
+            hls.destroy()
+            hlsRef.current = null
+            hlsActiveRef.current = false
+            failoverToNextSource()
+          }
+        })
+        return
+      }
+
+      if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = proxiedSourceUrl
+        hlsActiveRef.current = true
+        video.load()
+        return
+      }
+
+      failoverToNextSource()
+    }
+
+    void initHls()
+
+    return () => {
+      cancelled = true
+      hlsActiveRef.current = false
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current)
+        retryTimerRef.current = null
+      }
+      if (hlsRef.current) {
+        hlsRef.current.destroy()
+        hlsRef.current = null
+      }
+      video.removeAttribute('src')
+    }
+  }, [currentSource, isEmbed, proxiedSourceUrl, rawStreamUrl, initialTime, failoverToNextSource])
+
+  // Sync audio, playback rate, and textTrack modes to the <video> element
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video) return
+    video.volume = volume
+    video.muted = muted
+    video.playbackRate = boost2x ? 2 : speed
+  }, [volume, muted, speed, boost2x])
+
+  const syncTextTracks = useCallback(() => {
+    const video = videoRef.current
+    if (!video) return
+    const tracks = video.textTracks
+    for (let i = 0; i < tracks.length; i++) {
+      const tr = tracks[i]
+      if (subtitle === 'Off') {
+        tr.mode = 'disabled'
+      } else if (tr.label === subtitle || tr.language === subtitle) {
+        tr.mode = 'showing'
+      } else {
+        tr.mode = 'disabled'
+      }
+    }
+  }, [subtitle])
+
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video) return
+    syncTextTracks()
+    const tracks = video.textTracks
+    tracks.addEventListener('addtrack', syncTextTracks)
+    return () => tracks.removeEventListener('addtrack', syncTextTracks)
+  }, [syncTextTracks, availableTracks])
+
+  // Verified-origin postMessage listener for embed servers (MegaPlay / VidSrc)
+  useEffect(() => {
+    if (!isEmbed || !currentSource) return
+    const embedSrc = currentSource.embedUrl || currentSource.url
+    if (!embedSrc) return
+
+    let expectedOrigin = ''
+    try {
+      expectedOrigin = new URL(embedSrc, window.location.origin).origin
+    } catch {
+      return
+    }
+
+    const onMessage = (event: MessageEvent<unknown>) => {
+      if (event.origin !== expectedOrigin) return
+      try {
+        const msg =
+          typeof event.data === 'string'
+            ? (JSON.parse(event.data) as Record<string, unknown>)
+            : (event.data as Record<string, unknown>)
+        if (!msg || typeof msg !== 'object') return
+
+        if (msg.type === 'watching-log') {
+          const ct = Number(msg.currentTime ?? 0)
+          const dur = Number(msg.duration ?? 0)
+          if (Number.isFinite(ct) && ct >= 0) {
+            setCurrentTime(ct)
+            if (Number.isFinite(dur) && dur > 0) setDurationSec(dur)
+            if (Math.abs(ct - lastSavedTickRef.current) >= 5) {
+              lastSavedTickRef.current = ct
+              userActions.saveWatchProgress(
+                {
+                  animeId,
+                  episode,
+                  title,
+                  episodeTitle,
+                  thumbnail: poster,
+                  cover,
+                  color,
+                  currentTime: ct,
+                  duration: dur > 0 ? dur : total,
+                },
+                false
+              )
+            }
+          }
+        }
+
+        if (msg.event === 'complete' && nextHref && autoNext) {
+          router.push(nextHref)
+        }
+      } catch {
+        // Ignore malformed messages
+      }
+    }
+
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [isEmbed, currentSource, animeId, episode, title, episodeTitle, poster, cover, color, total, nextHref, autoNext, router])
+
+  const wake = useCallback(() => {
+    setIdle(false)
+    clearTimeout(idleTimer.current)
+    idleTimer.current = setTimeout(() => {
+      setIdle(true)
+      setOpenMenu(null)
+    }, 2500)
+  }, [])
+
+  const togglePlay = useCallback(() => {
+    const video = videoRef.current
+    if (!video || isEmbed) return
+    if (video.paused) {
+      video.play().catch(() => {})
+    } else {
+      video.pause()
+    }
+    wake()
+  }, [isEmbed, wake])
+
+  const seekTo = useCallback(
+    (sec: number) => {
+      const video = videoRef.current
+      const effectiveTotal =
+        video && Number.isFinite(video.duration) && video.duration > 0 ? video.duration : total
+      const clamped = Math.min(Math.max(0, effectiveTotal), Math.max(0, sec))
+      setCurrentTime(clamped)
+      if (video && !isEmbed) {
+        try {
+          video.currentTime = clamped
+        } catch {
+          // Ignore seek errors while media metadata is mid-swap
+        }
+      }
+      wake()
+    },
+    [isEmbed, total, wake]
+  )
+
+  const seekBy = useCallback(
+    (delta: number) => {
+      const base = videoRef.current && !isEmbed ? videoRef.current.currentTime : currentTime
+      seekTo(base + delta)
+    },
+    [currentTime, isEmbed, seekTo]
+  )
+
+  // Next episode 10s countdown ring in the last 20 seconds
+  const inEndWindow = Boolean(nextHref) && total - currentTime <= 20 && currentTime > 10 && !nextCancelled && autoNext
+  useEffect(() => {
+    if (!inEndWindow) {
+      setNextCountdown(null)
+      return
+    }
+    setNextCountdown((prev) => (prev === null ? 10 : prev))
+    const id = setInterval(() => {
+      setNextCountdown((c) => {
+        if (c === null) return null
+        if (c <= 1) {
+          if (nextHref) router.push(nextHref)
+          return 0
+        }
+        return c - 1
+      })
+    }, 1000)
+    return () => clearInterval(id)
+  }, [inEndWindow, nextHref, router])
+
+  const fullscreen = useCallback(async () => {
+    const el = frameRef.current
+    if (!el) return
+    if (document.fullscreenElement) await document.exitFullscreen()
+    else {
+      await el.requestFullscreen().catch(() => {})
+      const orientation = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }
+      orientation.lock?.('landscape').catch(() => {})
+    }
+  }, [])
+
+  const togglePiP = useCallback(async () => {
+    const video = videoRef.current
+    if (!video || isEmbed || !('pictureInPictureEnabled' in document)) return
+    if (document.pictureInPictureElement) await document.exitPictureInPicture().catch(() => {})
+    else {
+      await video.play().catch(() => {})
+      await video.requestPictureInPicture().catch(() => {})
+    }
+  }, [isEmbed])
+
+  // Keyboard controls (disabled inside cross-origin embed)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (isEmbed) return
+      const target = e.target as HTMLElement
+      if (target.closest('input, textarea, [contenteditable]')) return
+      const key = e.key.toLowerCase()
+      if (key === ' ' || key === 'k') {
+        e.preventDefault()
+        togglePlay()
+      } else if (key === 'j') seekBy(-10)
+      else if (key === 'l') seekBy(10)
+      else if (e.key === 'ArrowLeft') seekBy(-5)
+      else if (e.key === 'ArrowRight') seekBy(5)
+      else if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        setVolume((v) => Math.min(1, +(v + 0.1).toFixed(2)))
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        setVolume((v) => Math.max(0, +(v - 0.1).toFixed(2)))
+      } else if (key >= '0' && key <= '9') {
+        seekTo((Number(key) / 10) * total)
+      } else if (key === 'f') fullscreen()
+      else if (key === 'm') setMuted((m) => !m)
+      else if (key === 'n' && nextHref) router.push(nextHref)
+      else if (e.key === '?') setHelp((h) => !h)
+      else if (key === 'escape') {
+        setHelp(false)
+        setOpenMenu(null)
+        setReportOpen(false)
+      } else return
+      wake()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [fullscreen, isEmbed, nextHref, router, seekBy, seekTo, togglePlay, total, wake])
+
+  // Mobile gestures: double-tap seek, vertical swipe volume/brightness, long-press 2x speed
+  const onStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isEmbed) return
+    if ((e.target as HTMLElement).closest('button, input, [role="dialog"]')) return
+    wake()
+    if (e.pointerType !== 'touch') return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const side: 'left' | 'right' = e.clientX - rect.left < rect.width / 2 ? 'left' : 'right'
+    const now = Date.now()
+    if (now - lastTap.current.time < 280 && lastTap.current.side === side) {
+      seekBy(side === 'left' ? -10 : 10)
+      setRipple({ side, key: now })
+      setTimeout(() => setRipple(null), 500)
+      lastTap.current = { time: 0, side }
+      return
+    }
+    lastTap.current = { time: now, side }
+    touchStart.current = { x: e.clientX, y: e.clientY, vol: volume, bri: brightness, active: false }
+    clearTimeout(holdTimer.current)
+    holdTimer.current = setTimeout(() => {
+      setBoost2x(true)
+      setGestureHud('2x speed')
+    }, 360)
+  }
+
+  const onStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = touchStart.current
+    if (!start || e.pointerType !== 'touch' || isEmbed) return
+    const dy = start.y - e.clientY
+    const dx = Math.abs(e.clientX - start.x)
+    if (Math.abs(dy) > 14 && Math.abs(dy) > dx) {
+      clearTimeout(holdTimer.current)
+      start.active = true
+      const rect = e.currentTarget.getBoundingClientRect()
+      const rightSide = start.x - rect.left >= rect.width / 2
+      const delta = dy / 180
+      if (rightSide) {
+        const nextVol = Math.min(1, Math.max(0, start.vol + delta))
+        setVolume(nextVol)
+        setMuted(nextVol === 0)
+        setGestureHud(`Volume ${Math.round(nextVol * 100)}%`)
+      } else {
+        const nextBri = Math.min(1.4, Math.max(0.4, start.bri + delta))
+        setBrightness(nextBri)
+        setGestureHud(`Brightness ${Math.round(nextBri * 100)}%`)
+      }
+    }
+  }
+
+  const onStagePointerUp = () => {
+    clearTimeout(holdTimer.current)
+    touchStart.current = null
+    if (boost2x) setBoost2x(false)
+    setTimeout(() => setGestureHud(null), 650)
+  }
+
+  const hideChrome = playing && idle && !openMenu && !help
+  const showSkipIntro =
+    skipIntroEnabled &&
+    !isEmbed &&
+    stage.status === 'ready' &&
+    introEnd > introStart + 5 &&
+    currentTime >= introStart &&
+    currentTime <= introEnd
+  const showSkipOutro =
+    skipIntroEnabled &&
+    !isEmbed &&
+    stage.status === 'ready' &&
+    total > 60 &&
+    currentTime >= outroStart &&
+    currentTime < total - 10
+  const pct = total > 0 ? Math.min(100, (currentTime / total) * 100) : 0
+  const currentQualityLabel = qualityOptions.find((q) => q.level === selectedLevel)?.label ?? 'Auto'
+
+  return (
+    <div className={cn('flex flex-col gap-4', lightsOff && 'relative z-40')}>
+      {lightsOff ? (
+        <div
+          aria-hidden
+          onClick={() => setLightsOff(false)}
+          className="fixed inset-0 z-30 bg-[#050709]/92 transition-opacity duration-300"
+        />
+      ) : null}
+
+      <div className={cn('relative', lightsOff && 'z-40')}>
+        <Crosshairs inset={-14} className="hidden md:block" />
+        <div
+          ref={frameRef}
+          data-lenis-prevent
+          onPointerMove={wake}
+          onPointerDown={onStagePointerDown}
+          onPointerMoveCapture={onStagePointerMove}
+          onPointerUp={onStagePointerUp}
+          onPointerCancel={onStagePointerUp}
+          className={cn(
+            'group relative mx-auto aspect-video max-h-[80dvh] w-full select-none overflow-hidden rounded-lg bg-[#0D1014] ring-1 ring-rule',
+            !isEmbed && hideChrome && 'cursor-none'
+          )}
+        >
+          {/* Poster backdrop while connecting or paused without active frame */}
+          {!isEmbed && poster && stage.status !== 'ready' ? (
+            <div className="absolute inset-0" style={{ filter: `brightness(${brightness})` }}>
+              <Image
+                src={poster}
+                alt={`${title} episode ${episode}`}
+                fill
+                priority
+                sizes="(min-width: 1024px) 70vw, 100vw"
+                className="object-cover opacity-40"
+              />
+            </div>
+          ) : null}
+
+          {isEmbed && currentSource ? (
+            <iframe
+              key={currentSource.id}
+              src={currentSource.embedUrl || currentSource.url}
+              title={`${title} Episode ${episode}`}
+              allowFullScreen
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+              referrerPolicy="no-referrer"
+              className="h-full w-full border-0"
+            />
+          ) : (
+            <video
+              ref={videoRef}
+              playsInline
+              crossOrigin="anonymous"
+              onClick={togglePlay}
+              onLoadedMetadata={(e) => {
+                const vid = e.currentTarget
+                if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                  setDurationSec(vid.duration)
+                }
+                if (!restoredProgressRef.current && initialTime > 2) {
+                  restoredProgressRef.current = true
+                  vid.currentTime = initialTime
+                }
+                setStage({ status: 'ready', label: 'Ready' })
+              }}
+              onCanPlay={() => {
+                setStage((s) => (s.status === 'failed' ? s : { status: 'ready', label: 'Ready' }))
+              }}
+              onWaiting={() => {
+                setStage((s) => (s.status === 'ready' ? { status: 'buffering', label: 'Buffering...' } : s))
+              }}
+              onPlaying={() => {
+                setPlaying(true)
+                setStage({ status: 'ready', label: 'Ready' })
+              }}
+              onPlay={() => setPlaying(true)}
+              onPause={() => setPlaying(false)}
+              onTimeUpdate={(e) => {
+                const vid = e.currentTarget
+                const ct = vid.currentTime
+                const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : total
+                setCurrentTime(ct)
+                if (Math.abs(ct - lastSavedTickRef.current) >= 5 && ct > 2) {
+                  lastSavedTickRef.current = ct
+                  userActions.saveWatchProgress(
+                    {
+                      animeId,
+                      episode,
+                      title,
+                      episodeTitle,
+                      thumbnail: poster,
+                      cover,
+                      color,
+                      currentTime: ct,
+                      duration: dur,
+                    },
+                    false
+                  )
+                }
+              }}
+              onEnded={() => {
+                setPlaying(false)
+                if (!completedSent.current) {
+                  completedSent.current = true
+                  userActions.saveWatchProgress(
+                    {
+                      animeId,
+                      episode,
+                      title,
+                      episodeTitle,
+                      thumbnail: poster,
+                      cover,
+                      color,
+                      currentTime: total,
+                      duration: total,
+                    },
+                    true
+                  )
+                }
+              }}
+              onError={() => {
+                if (!hlsActiveRef.current) failoverToNextSource()
+              }}
+              style={{ filter: `brightness(${brightness})` }}
+              className="h-full w-full object-contain"
+            >
+              {availableTracks.map((track) => (
+                <track
+                  key={track.src}
+                  kind="subtitles"
+                  label={track.lang}
+                  srcLang={track.lang.slice(0, 2).toLowerCase()}
+                  src={track.src}
+                  default={subtitle === track.lang}
+                />
+              ))}
+            </video>
+          )}
+
+          {/* Center loading / error / play prompt */}
+          {!isEmbed && stage.status !== 'ready' ? (
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center">
+              <div
+                className="pointer-events-auto flex flex-col items-center gap-3 rounded-lg border border-rule bg-[#0D1014]/90 px-5 py-4"
+                aria-live="polite"
+              >
+                <span className="flex items-center gap-2 text-sm text-[#ECE8DF]">
+                  <span
+                    className={cn(
+                      'size-2 rounded-full',
+                      stage.status === 'failed' ? 'bg-destructive' : 'peg-live bg-blueline'
+                    )}
+                    aria-hidden
+                  />
+                  {stage.label}
+                </span>
+                {currentSource ? (
+                  <span className="text-sm text-[#8A94A3]">{`${currentSource.label} · ${currentQualityLabel}`}</span>
+                ) : null}
+                {stage.status === 'failed' ? (
+                  <button
+                    type="button"
+                    onClick={() => setResolveAttempt((n) => n + 1)}
+                    className="press flex h-10 items-center gap-2 rounded-md bg-blueline px-4 text-sm font-medium text-[var(--on-blueline)]"
+                  >
+                    <RefreshCw className="size-4" aria-hidden />
+                    Retry stream
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : !isEmbed && !playing && stage.status === 'ready' ? (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <button
+                type="button"
+                onClick={togglePlay}
+                aria-label="Play"
+                className="press pointer-events-auto flex size-16 items-center justify-center rounded-full bg-[#ECE8DF] text-[#0D1014] shadow-lg md:size-20"
+              >
+                <Play className="ml-1 size-7 fill-current" aria-hidden />
+              </button>
+            </div>
+          ) : null}
+
+          {/* Double-tap ripple feedback */}
+          {ripple ? (
+            <div
+              key={ripple.key}
+              className={cn(
+                'pointer-events-none absolute inset-y-0 flex w-1/2 items-center justify-center bg-blueline/15',
+                ripple.side === 'left' ? 'left-0 rounded-r-full' : 'right-0 rounded-l-full'
+              )}
+            >
+              <span className="rounded-full bg-[#0D1014]/80 px-3 py-1.5 font-condensed text-sm text-[#ECE8DF]">
+                {ripple.side === 'left' ? '-10s' : '+10s'}
+              </span>
+            </div>
+          ) : null}
+
+          {/* Mobile swipe / 2x speed HUD */}
+          {gestureHud ? (
+            <div className="pointer-events-none absolute left-1/2 top-5 -translate-x-1/2 rounded-full border border-rule bg-[#0D1014]/85 px-3 py-1 font-condensed text-sm text-[#ECE8DF]">
+              {gestureHud}
+            </div>
+          ) : null}
+
+          {/* Skip Intro / Skip Outro */}
+          {showSkipIntro || showSkipOutro ? (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                const target = showSkipIntro ? introEnd + 1 : outroEnd
+                seekTo(target)
+                setGestureHud(showSkipIntro ? 'Skipped intro' : 'Skipped outro')
+                setTimeout(() => setGestureHud(null), 900)
+              }}
+              className={cn(
+                'press pointer-events-auto absolute right-4 z-30 flex h-11 items-center gap-1.5 rounded-md border border-[#ECE8DF]/35 bg-[#0D1014]/90 px-4 text-sm font-medium text-[#ECE8DF] shadow-lg backdrop-blur-sm hover:border-blueline',
+                hideChrome ? 'bottom-5' : 'bottom-20'
+              )}
+            >
+              <FastForward className="size-4 text-blueline" aria-hidden />
+              {showSkipIntro ? 'Skip Intro' : 'Skip Outro'}
+            </button>
+          ) : null}
+
+          {/* Next episode 10s countdown ring */}
+          {nextCountdown !== null && nextHref ? (
+            <div className="acetate pointer-events-auto absolute bottom-20 right-4 z-30 flex items-center gap-3 rounded-lg border border-rule p-3">
+              <svg className="size-9 -rotate-90" viewBox="0 0 36 36" aria-hidden>
+                <circle cx="18" cy="18" r="15" fill="none" stroke="currentColor" strokeWidth="2.5" className="text-rule" />
+                <circle
+                  cx="18"
+                  cy="18"
+                  r="15"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeDasharray="94.2"
+                  strokeDashoffset={(94.2 * (10 - nextCountdown)) / 10}
+                  className="text-blueline transition-[stroke-dashoffset] duration-1000 linear"
+                />
+              </svg>
+              <div className="flex flex-col">
+                <span className="text-sm font-medium text-paper">{`Next EP in ${nextCountdown}s`}</span>
+                <div className="flex gap-2 pt-1">
+                  <Link href={nextHref} className="text-sm font-medium text-blueline hover:underline">
+                    Play now
+                  </Link>
+                  <button type="button" onClick={() => setNextCancelled(true)} className="text-sm text-graphite hover:text-paper">
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Bottom controls bar (hidden when inside cross-origin embed) */}
+          {!isEmbed ? (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              className={cn(
+                'pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col gap-2 px-3 pb-3 pt-10 transition-opacity duration-300',
+                hideChrome ? 'opacity-0' : 'opacity-100'
+              )}
+              style={{ background: 'linear-gradient(to top, rgb(13 16 20 / 0.94), transparent)' }}
+            >
+              {/* Interactive seek bar with intro/outro ticks */}
+              <div className={cn('relative flex h-5 items-center', hideChrome ? 'pointer-events-none' : 'pointer-events-auto')}>
+                <div className="relative h-1.5 w-full rounded-full bg-[#ECE8DF]/20">
+                  <span className="absolute inset-y-0 left-0 rounded-full bg-blueline" style={{ width: `${pct}%` }} />
+                  <span
+                    className="absolute -top-1 h-3.5 w-px bg-[#ECE8DF]/75"
+                    style={{ left: `${(introEnd / total) * 100}%` }}
+                    title="Intro ends"
+                  />
+                  <span
+                    className="absolute -top-1 h-3.5 w-px bg-[#ECE8DF]/75"
+                    style={{ left: `${(outroStart / total) * 100}%` }}
+                    title="Outro starts"
+                  />
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={total}
+                  step={1}
+                  value={Math.floor(currentTime)}
+                  onChange={(e) => seekTo(Number(e.target.value))}
+                  aria-label="Seek timeline"
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                />
+              </div>
+
+              <div className={cn('relative flex items-center gap-1 text-[#ECE8DF]', hideChrome ? 'pointer-events-none' : 'pointer-events-auto')}>
+                <ControlButton label={playing ? 'Pause' : 'Play'} onClick={togglePlay}>
+                  {playing ? <Pause className="size-5" aria-hidden /> : <Play className="size-5" aria-hidden />}
+                </ControlButton>
+                <ControlButton label="Back 10 seconds" onClick={() => seekBy(-10)}>
+                  <RotateCcw className="size-5" aria-hidden />
+                </ControlButton>
+                <ControlButton label="Forward 10 seconds" onClick={() => seekBy(10)}>
+                  <RotateCw className="size-5" aria-hidden />
+                </ControlButton>
+                <ControlButton label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted((m) => !m)}>
+                  {muted || volume === 0 ? <VolumeX className="size-5" aria-hidden /> : <Volume2 className="size-5" aria-hidden />}
+                </ControlButton>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={muted ? 0 : volume}
+                  onChange={(e) => {
+                    const v = Number(e.target.value)
+                    setVolume(v)
+                    setMuted(v === 0)
+                  }}
+                  aria-label="Volume"
+                  className="hidden h-1.5 w-20 cursor-pointer accent-[#5B8CFF] md:block"
+                />
+                <span className="ml-2 hidden font-condensed text-sm text-[#ECE8DF]/85 tabular sm:inline">
+                  {`${formatClock(currentTime)} / ${formatClock(total)}`}
+                </span>
+                <span className="ml-auto" />
+
+                <ControlButton label="Subtitles" onClick={() => setOpenMenu((m) => (m === 'cc' ? null : 'cc'))}>
+                  <Captions className={cn('size-5', subtitle !== 'Off' && availableTracks.length > 0 && 'text-blueline')} aria-hidden />
+                </ControlButton>
+                <ControlButton label="Quality" className="hidden sm:flex" onClick={() => setOpenMenu((m) => (m === 'quality' ? null : 'quality'))}>
+                  <Sliders className="size-5" aria-hidden />
+                </ControlButton>
+                <ControlButton label="Playback speed" className="hidden sm:flex" onClick={() => setOpenMenu((m) => (m === 'speed' ? null : 'speed'))}>
+                  <Gauge className={cn('size-5', speed !== 1 && 'text-blueline')} aria-hidden />
+                </ControlButton>
+                <ControlButton label="Picture in picture" className="hidden sm:flex" onClick={togglePiP}>
+                  <PictureInPicture2 className="size-5" aria-hidden />
+                </ControlButton>
+                <ControlButton label="Fullscreen" onClick={fullscreen}>
+                  <Maximize className="size-5" aria-hidden />
+                </ControlButton>
+
+                {openMenu ? (
+                  <div className="acetate absolute bottom-12 right-0 z-30 flex min-w-36 flex-col rounded-lg border border-rule p-1 text-paper">
+                    {openMenu === 'cc'
+                      ? subtitleOptions.map((opt) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            onClick={() => {
+                              setSubtitle(opt)
+                              setOpenMenu(null)
+                            }}
+                            className="press flex h-9 items-center justify-between rounded px-3 text-sm hover:bg-ink-0/60"
+                          >
+                            {opt}
+                            {subtitle === opt ? <Check className="size-4 text-blueline" aria-hidden /> : null}
+                          </button>
+                        ))
+                      : null}
+                    {openMenu === 'quality'
+                      ? qualityOptions.map((opt) => (
+                          <button
+                            key={opt.level}
+                            type="button"
+                            onClick={() => {
+                              setSelectedLevel(opt.level)
+                              if (hlsRef.current) hlsRef.current.currentLevel = opt.level
+                              setOpenMenu(null)
+                            }}
+                            className="press flex h-9 items-center justify-between rounded px-3 text-sm hover:bg-ink-0/60"
+                          >
+                            {opt.label}
+                            {selectedLevel === opt.level ? <Check className="size-4 text-blueline" aria-hidden /> : null}
+                          </button>
+                        ))
+                      : null}
+                    {openMenu === 'speed'
+                      ? SPEEDS.map((opt) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            onClick={() => {
+                              setSpeed(opt)
+                              setOpenMenu(null)
+                            }}
+                            className="press flex h-9 items-center justify-between rounded px-3 text-sm tabular hover:bg-ink-0/60"
+                          >
+                            {`${opt}x`}
+                            {speed === opt ? <Check className="size-4 text-blueline" aria-hidden /> : null}
+                          </button>
+                        ))
+                      : null}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          <AnimatePresence>
+            {help ? (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-30 flex items-center justify-center bg-[#0D1014]/92 p-6"
+                role="dialog"
+                aria-label="Keyboard shortcuts"
+              >
+                <div className="flex w-full max-w-sm flex-col gap-3">
+                  <div className="flex items-center justify-between">
+                    <p className="font-condensed text-lg font-semibold uppercase text-[#ECE8DF]">Shortcuts</p>
+                    <button
+                      type="button"
+                      aria-label="Close shortcuts"
+                      onClick={() => setHelp(false)}
+                      className="press flex size-11 items-center justify-center text-[#ECE8DF]"
+                    >
+                      <X className="size-5" aria-hidden />
+                    </button>
+                  </div>
+                  <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+                    {SHORTCUTS.map(([k, v]) => (
+                      <div key={k} className="contents">
+                        <dt className="font-condensed text-[#ECE8DF] tabular">{k}</dt>
+                        <dd className="text-[#8A94A3]">{v}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
+        </div>
+      </div>
+
+      {/* Server selector + controls strip */}
+      <div className={cn('relative flex flex-wrap items-center justify-between gap-3', lightsOff && 'z-40')}>
+        <div className="flex flex-wrap rounded-md border border-rule bg-ink-1 p-0.5" role="radiogroup" aria-label="Server">
+          {(sources.length > 0 ? sources : [{ id: 'loading', label: 'Server 1' }]).map((s, idx) => {
+            const active = sourceIndex === idx
+            const dotClass =
+              active && stage.status === 'ready'
+                ? 'bg-blueline'
+                : active && stage.status === 'failed'
+                  ? 'bg-destructive'
+                  : active
+                    ? 'bg-paper/80 peg-live'
+                    : 'bg-graphite/60'
+            return (
+              <button
+                key={s.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                disabled={sources.length === 0}
+                onClick={() => setSourceIndex(idx)}
+                className={cn(
+                  'press flex h-9 items-center gap-2 rounded-sm px-3 text-sm disabled:opacity-60',
+                  active ? 'bg-ink-0 text-paper' : 'text-graphite hover:text-paper'
+                )}
+              >
+                <span className={cn('size-2 rounded-full', dotClass)} aria-hidden />
+                {s.label}
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoNext}
+            onClick={() => userActions.updatePlayback({ autoNext: !autoNext })}
+            className="press flex h-9 items-center gap-2 rounded-md border border-rule bg-ink-1 px-3 text-sm text-paper"
+          >
+            <span>Auto-next</span>
+            <span className={cn('size-2 rounded-full', autoNext ? 'bg-blueline' : 'bg-graphite')} aria-hidden />
+          </button>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={dub}
+            onClick={() => userActions.updatePlayback({ audio: dub ? 'sub' : 'dub' })}
+            className="press flex h-9 items-center gap-2 rounded-md border border-rule bg-ink-1 px-3 text-sm text-paper"
+          >
+            <span className={!dub ? 'text-blueline' : 'text-graphite'}>Sub</span>
+            <span className="text-graphite">/</span>
+            <span className={dub ? 'text-blueline' : 'text-graphite'}>Dub</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setLightsOff((l) => !l)}
+            aria-pressed={lightsOff}
+            className={cn(
+              'press flex h-9 items-center gap-1.5 rounded-md border px-3 text-sm',
+              lightsOff ? 'border-blueline bg-blueline/15 text-paper' : 'border-rule bg-ink-1 text-graphite hover:text-paper'
+            )}
+          >
+            <Lightbulb className="size-4" aria-hidden />
+            Lights off
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setReportOpen(true)}
+            className="press flex h-9 items-center gap-1.5 rounded-md border border-rule bg-ink-1 px-3 text-sm text-graphite hover:text-paper"
+          >
+            <AlertTriangle className="size-4" aria-hidden />
+            Report issue
+          </button>
+
+          <button type="button" onClick={() => setHelp(true)} className="px-2 text-sm text-graphite hover:text-paper">
+            Shortcuts (?)
+          </button>
+        </div>
+      </div>
+
+      {/* Title + Prev/Next strip */}
+      <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+        <div className="flex min-w-0 flex-col gap-1">
+          <Link href={`/anime/${animeId}`} className="w-fit text-sm text-graphite hover:text-paper">
+            {title}
+          </Link>
+          <h1 className="font-display text-2xl font-bold text-balance md:text-3xl">
+            {`EP ${episode}`}
+            {episodeTitle ? <span className="font-sans font-medium text-paper/85">{` · ${episodeTitle}`}</span> : null}
+          </h1>
+        </div>
+        <div className="flex shrink-0 gap-2">
+          <EpisodeLink href={prevHref} label="Previous">
+            <ChevronLeft className="size-4" aria-hidden />
+            Prev
+          </EpisodeLink>
+          <EpisodeLink href={nextHref} label="Next" primary>
+            Next
+            <ChevronRight className="size-4" aria-hidden />
+          </EpisodeLink>
+        </div>
+      </div>
+
+      {/* Report issue dialog */}
+      <AnimatePresence>
+        {reportOpen ? (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setReportOpen(false)}
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-ink-0/80 p-4"
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Report playback issue"
+              onClick={(e) => e.stopPropagation()}
+              className="acetate flex w-full max-w-md flex-col gap-4 rounded-xl border border-rule p-5"
+            >
+              <div className="flex items-center justify-between">
+                <p className="font-display text-lg font-bold text-paper">Report issue</p>
+                <button type="button" aria-label="Close" onClick={() => setReportOpen(false)} className="press flex size-10 items-center justify-center text-graphite">
+                  <X className="size-5" aria-hidden />
+                </button>
+              </div>
+              {reportSent ? (
+                <p className="text-sm text-paper">Report logged for {`${title} EP ${episode}`}.</p>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    setReportSent(true)
+                    setTimeout(() => {
+                      setReportOpen(false)
+                      setReportSent(false)
+                      setReportNote('')
+                    }, 1200)
+                  }}
+                  className="flex flex-col gap-3"
+                >
+                  <textarea
+                    rows={3}
+                    value={reportNote}
+                    onChange={(e) => setReportNote(e.target.value)}
+                    placeholder="Broken audio, wrong subtitles, or buffering..."
+                    className="rounded-md border border-rule bg-ink-0 p-3 text-base text-paper placeholder:text-graphite focus:border-blueline focus:outline-none"
+                  />
+                  <button type="submit" className="press h-11 rounded-md bg-blueline font-medium text-[var(--on-blueline)]">
+                    Submit report
+                  </button>
+                </form>
+              )}
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+    </div>
+  )
+}
+
+function ControlButton({
+  label,
+  children,
+  onClick,
+  className,
+}: {
+  label: string
+  children: React.ReactNode
+  onClick?: () => void
+  className?: string
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className={cn('press flex size-11 items-center justify-center rounded-md text-[#ECE8DF] hover:bg-[#ECE8DF]/10', className)}
+    >
+      {children}
+    </button>
+  )
+}
+
+function EpisodeLink({
+  href,
+  label,
+  primary,
+  children,
+}: {
+  href: string | null
+  label: string
+  primary?: boolean
+  children: React.ReactNode
+}) {
+  const cls = cn(
+    'press flex h-11 items-center gap-1 rounded-md px-4 text-sm font-medium',
+    primary ? 'bg-blueline text-[var(--on-blueline)]' : 'border border-rule text-paper'
+  )
+  if (!href)
+    return (
+      <span aria-disabled className={cn(cls, 'opacity-40')}>
+        {children}
+      </span>
+    )
+  return (
+    <Link href={href} aria-label={`${label} episode`} className={cls}>
+      {children}
+    </Link>
+  )
+}

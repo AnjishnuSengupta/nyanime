@@ -1,0 +1,337 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  color-scheme: dark;
+  --ink-0: #0d1014;
+  --ink-1: #161b22;
+  --paper: #ece8df;
+  --graphite: #8a94a3;
+  --blueline: #5b8cff;
+  --on-blueline: #0d1014;
+
+  --background: var(--ink-0);
+  --foreground: var(--paper);
+  --card: var(--ink-1);
+  --card-foreground: var(--paper);
+  --popover: var(--ink-1);
+  --popover-foreground: var(--paper);
+  --primary: var(--blueline);
+  --primary-foreground: var(--on-blueline);
+  --secondary: var(--ink-1);
+  --secondary-foreground: var(--paper);
+  --muted: var(--ink-1);
+  --muted-foreground: var(--graphite);
+  --accent: var(--ink-1);
+  --accent-foreground: var(--paper);
+  --destructive: #e5484d;
+  --border: color-mix(in oklab, var(--paper) 12%, transparent);
+  --input: color-mix(in oklab, var(--paper) 16%, transparent);
+  --ring: var(--blueline);
+  --radius: 0.5rem;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --rule: color-mix(in oklab, var(--paper) 9%, transparent);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --ink-0: #f1efe9;
+  --ink-1: #ffffff;
+  --paper: #11151b;
+  --graphite: #5e6876;
+  --blueline: #2f63e8;
+  --on-blueline: #ffffff;
+}
+
+@theme inline {
+  --color-ink-0: var(--ink-0);
+  --color-ink-1: var(--ink-1);
+  --color-paper: var(--paper);
+  --color-graphite: var(--graphite);
+  --color-blueline: var(--blueline);
+  --color-rule: var(--rule);
+
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+
+  --font-sans: var(--font-zen), 'Zen Kaku Gothic New', system-ui, sans-serif;
+  --font-display: var(--font-archivo), 'Archivo', system-ui, sans-serif;
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    overscroll-behavior: none;
+  }
+  body {
+    @apply bg-background text-foreground font-sans;
+    font-size: 15px;
+    line-height: 1.5;
+    transition:
+      background-color 220ms var(--ease-out),
+      color 220ms var(--ease-out);
+  }
+  @media (min-width: 768px) {
+    body {
+      font-size: 16px;
+    }
+  }
+  a,
+  button,
+  [role='button'],
+  input,
+  select,
+  label {
+    touch-action: manipulation;
+  }
+  :focus-visible {
+    outline: 2px solid var(--blueline);
+    outline-offset: 2px;
+  }
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+@utility font-expanded {
+  font-family: var(--font-display);
+  font-stretch: 125%;
+}
+@utility font-condensed {
+  font-family: var(--font-display);
+  font-stretch: 75%;
+}
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@utility acetate {
+  background: color-mix(in oklab, var(--ink-1) 84%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--paper) 14%, transparent),
+    0 18px 40px -20px rgb(0 0 0 / 0.75);
+}
+
+@utility press {
+  transition: transform 120ms var(--ease-out);
+  &:active {
+    transform: scale(0.97);
+  }
+}
+
+@utility skeleton {
+  background: linear-gradient(
+    100deg,
+    var(--ink-1) 30%,
+    color-mix(in oklab, var(--ink-1) 70%, var(--paper) 8%) 50%,
+    var(--ink-1) 70%
+  );
+  background-size: 300% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@utility rail {
+  display: flex;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+  & > * {
+    scroll-snap-align: start;
+  }
+}
+
+@utility cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 600px;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+@keyframes peg-fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes slow-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes drift {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-120px, -60px, 0);
+  }
+}
+
+@keyframes peg-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.grain::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.09;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.speedlines {
+  position: absolute;
+  inset: -60%;
+  background: repeating-conic-gradient(
+    from 0deg at 50% 50%,
+    var(--tint, var(--paper)) 0deg 0.5deg,
+    transparent 0.5deg 6deg
+  );
+  mask-image: radial-gradient(circle at 50% 50%, transparent 14%, black 46%, transparent 72%);
+  opacity: 0.16;
+  animation: slow-spin 90s linear infinite;
+}
+
+.dust {
+  position: absolute;
+  inset: -20%;
+  background-image:
+    radial-gradient(1.5px 1.5px at 20% 30%, var(--tint) 50%, transparent 51%),
+    radial-gradient(1px 1px at 70% 60%, var(--paper) 50%, transparent 51%),
+    radial-gradient(2px 2px at 40% 80%, var(--tint) 50%, transparent 51%),
+    radial-gradient(1px 1px at 85% 15%, var(--paper) 50%, transparent 51%);
+  background-size: 240px 240px;
+  opacity: 0.35;
+  animation: drift 24s linear infinite alternate;
+}
+
+.peg-live {
+  animation: peg-pulse 1.8s var(--ease-in-out) infinite;
+}
+
+/* Lenis */
+html.lenis,
+html.lenis body {
+  height: auto;
+}
+.lenis.lenis-smooth {
+  scroll-behavior: auto !important;
+}
+.lenis.lenis-smooth [data-lenis-prevent] {
+  overscroll-behavior: contain;
+}
+.lenis.lenis-stopped {
+  overflow: hidden;
+}
+
+/* "Lift the cel" page transitions */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+}
+::view-transition-old(.cel-lift) {
+  animation: cel-lift 280ms var(--ease-in-out) both;
+}
+::view-transition-new(.cel-settle) {
+  animation: cel-settle 560ms var(--ease-out) 80ms both;
+}
+::view-transition-group(*) {
+  animation-duration: 560ms;
+  animation-timing-function: var(--ease-out);
+}
+@keyframes cel-lift {
+  to {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.98);
+  }
+}
+@keyframes cel-settle {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(.cel-lift),
+  ::view-transition-new(.cel-settle),
+  ::view-transition-group(*) {
+    animation-duration: 150ms;
+    transform: none;
+  }
+  .speedlines,
+  .dust,
+  .peg-live,
+  .skeleton {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
+}

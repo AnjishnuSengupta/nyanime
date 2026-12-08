@@ -1,0 +1,27 @@
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <style>
+    .bg { fill: #0D1014; }
+    .frame { stroke: #ECE8DF; stroke-opacity: 0.14; }
+    .letter-n { fill: #ECE8DF; }
+    .letter-y { fill: #5B8CFF; }
+    .dash-1 { fill: #5B8CFF; }
+    .dash-2 { fill: #8A94A3; fill-opacity: 0.55; }
+    .dash-3 { fill: #8A94A3; fill-opacity: 0.28; }
+    @media (prefers-color-scheme: light) {
+      .bg { fill: #F1EFE9; }
+      .frame { stroke: #11151B; stroke-opacity: 0.14; }
+      .letter-n { fill: #11151B; }
+      .letter-y { fill: #2F63E8; }
+      .dash-1 { fill: #2F63E8; }
+      .dash-2 { fill: #5E6876; fill-opacity: 0.5; }
+      .dash-3 { fill: #5E6876; fill-opacity: 0.25; }
+    }
+  </style>
+  <rect class="bg" width="512" height="512" rx="112" />
+  <rect class="frame" x="6" y="6" width="500" height="500" rx="106" stroke-width="4" />
+  <path class="letter-n" d="M81 316V124H131L207 246V124H253V316H203L127 194V316H81Z" />
+  <path class="letter-y" d="M277 170H325L355 258L385 170H431L365 336C353 364 333 380 299 380H275V340H295C311 340 320 333 326 316L330 305L277 170Z" />
+  <rect class="dash-1" x="81" y="348" width="50" height="16" rx="8" />
+  <rect class="dash-2" x="142" y="348" width="50" height="16" rx="8" />
+  <rect class="dash-3" x="203" y="348" width="50" height="16" rx="8" />
+</svg>

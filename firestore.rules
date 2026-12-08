@@ -1,0 +1,62 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAddingOwnLike(existing, incoming) {
+      return !(request.auth.uid in existing)
+          && request.auth.uid in incoming
+          && incoming.size() == existing.size() + 1
+          && incoming.hasAll(existing);
+    }
+
+    function isRemovingOwnLike(existing, incoming) {
+      return request.auth.uid in existing
+          && !(request.auth.uid in incoming)
+          && incoming.size() == existing.size() - 1
+          && existing.hasAll(incoming);
+    }
+
+    match /users/{userId} {
+      allow read:   if isOwner(userId);
+      allow create: if isOwner(userId);
+      allow update: if isOwner(userId);
+      allow delete: if isOwner(userId);
+    }
+
+    match /comments/{animeId}/items/{commentId} {
+      allow read: if true;
+
+      allow create: if isAuthenticated()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.username is string
+        && request.resource.data.username.size() > 0
+        && request.resource.data.username.size() <= 100
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 2000
+        && request.resource.data.likes is list
+        && request.resource.data.likes.size() == 0;
+
+      allow delete: if isAuthenticated()
+        && resource.data.userId == request.auth.uid;
+
+      allow update: if isAuthenticated()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes'])
+        && resource.data.likes is list
+        && request.resource.data.likes is list
+        && (
+          isAddingOwnLike(resource.data.likes, request.resource.data.likes)
+          || isRemovingOwnLike(resource.data.likes, request.resource.data.likes)
+        );
+    }
+  }
+}

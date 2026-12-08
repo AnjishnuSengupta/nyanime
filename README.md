@@ -20,11 +20,23 @@
 
 <br/>
 
-> **v4.0 — Light Table Edition**: Rebuilt from the ground up on Next.js 16 App Router, React 19, and `@opennextjs/cloudflare` — replacing the legacy v3 React/Vite/Express SPA with a physical animation-cel design system, same-origin Cloudflare-hardened stream proxy, custom DNS resolution, and zero-ad playback.
+> **v4.0 — Light Table Edition** (`main-v2`): Rebuilt from the ground up on Next.js 16 App Router, React 19, and `@opennextjs/cloudflare` — replacing the legacy v3 React/Vite/Express SPA with a physical animation-cel design system, edge-native Cloudflare Worker + Pages architecture, same-origin stream proxy, and zero-ad playback.
 
-**[Launch App →](https://www.nyanime.qd.je)** &nbsp;·&nbsp; **[Architecture Guide](ARCHITECTURE.md)** &nbsp;·&nbsp; **[NY-CLI Terminal Client →](https://github.com/AnjishnuSengupta/ny-cli)**
+**[Launch App →](https://www.nyanime.qd.je)** &nbsp;·&nbsp; **[Mirror (qzz.io) →](https://nyanime.qzz.io)** &nbsp;·&nbsp; **[Legacy v3 Archive →](https://old.nyanime.qd.je)** &nbsp;·&nbsp; **[Architecture Guide](ARCHITECTURE.md)** &nbsp;·&nbsp; **[NY-CLI →](https://github.com/AnjishnuSengupta/ny-cli)**
 
 </div>
+
+<br/>
+
+---
+
+## 🌐 Live Deployments & Branches
+
+| Edition | Branch | Live URL | Hosting & Routing |
+|:--------|:-------|:---------|:------------------|
+| **NyAnime v4.0 (Primary)** | [`main-v2`](https://github.com/AnjishnuSengupta/nyanime/tree/main-v2) | **[www.nyanime.qd.je](https://www.nyanime.qd.je)** | Cloudflare Pages (`nyanime-v2.pages.dev`) → `NYANIME_WORKER` Service Binding → `@opennextjs/cloudflare` Worker (`nyanime-v2`) |
+| **NyAnime v4.0 (Cloudflare Direct)** | `main-v2` | **[nyanime.qzz.io](https://nyanime.qzz.io)** | Cloudflare Worker Custom Domain (`nyanime-v2.anjishnusengupta947.workers.dev`) |
+| **NyAnime v3.1.0 (Legacy)** | [`main`](https://github.com/AnjishnuSengupta/nyanime/tree/main) | **[old.nyanime.qd.je](https://old.nyanime.qd.je)** | Legacy Cloudflare Pages (`nyanime.pages.dev`) + Render backend |
 
 <br/>
 
@@ -42,7 +54,7 @@ NyAnime v4 (`nyanimev2`) retires the v3.1.0 React 18 / Vite 7 / Express 5 dark-v
 | **Navigation & Discovery** | Top bar + category grid | Sticky frosted acetate top bar, **Cmd/Ctrl+K Command Palette**, mobile bottom thumb dock, 3D Genre Cylinder, and View Transitions |
 | **Network & Anti-Block** | Client-heavy external requests + Express proxy | Server-side **custom `1.1.1.1`/`8.8.8.8` DoH/DNS** + HTTP keep-alive agent, **SWR catalog cache**, same-origin **`/api/media`** artwork proxy fallback, **`/stream`** M3U8 proxy, and **`ShieldNoticeModal`** blocker recovery |
 | **Player UX** | Basic Plyr/HLS.js wrapper | Custom Light Table **HLS.js** theater player with validated **Skip Intro / Outro**, lights-off mode, speed/quality selectors, `jimaku.cc` + provider VTT tracks, 10s next-ep countdown ring, and touch swipe brightness/volume + 2x hold |
-| **Edge Deployment** | Render monolith + separate Functions | Native **`@opennextjs/cloudflare`** Worker bundle (`wrangler.jsonc`, `open-next.config.ts`, Smart Placement, Observability traces, `_headers` COOP/caching) |
+| **Edge Deployment** | Render monolith + separate Functions on `www.nyanime.qd.je` | **`@opennextjs/cloudflare` Worker (`nyanime-v2`)** + **Cloudflare Pages Service Binding (`nyanime-v2.pages.dev`)** on `www.nyanime.qd.je` & `nyanime.qzz.io`, with Kitsu + AniZip edge fallback & `staticAssetsIncrementalCache` (`old.nyanime.qd.je` preserves v3) |
 
 <br/>
 
@@ -142,8 +154,8 @@ npm install -g @anjishnusengupta/ny-cli
 ### Local Development
 
 ```bash
-# Clone the repository
-git clone https://github.com/AnjishnuSengupta/nyanime.git
+# Clone the v4 Light Table branch
+git clone -b main-v2 https://github.com/AnjishnuSengupta/nyanime.git
 cd nyanime
 
 # Install dependencies
@@ -156,15 +168,19 @@ cp .env.example .env.local
 npm run dev
 ```
 
-### Production & Cloudflare Workers Build
+### Production, Standalone & Cloudflare Deployments
 
 ```bash
-# Standard Next.js production build & server
+# Standard Next.js standalone build & server
 npm run build
 npm run start
 
-# Cloudflare Workers bundle via @opennextjs/cloudflare
+# Cloudflare Workers build & deploy (@opennextjs/cloudflare)
 npm run build:cf
+npm run deploy:cf
+
+# Cloudflare Pages proxy bundle (bound via NYANIME_WORKER service binding)
+npm run build:pages-proxy
 
 # Generate Cloudflare binding types
 npm run cf-typegen

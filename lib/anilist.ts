@@ -1,4 +1,12 @@
 import 'server-only'
+import {
+  fallbackBrowseAnime,
+  fallbackGetAiring,
+  fallbackGetAnime,
+  fallbackGetHome,
+  fallbackGetRandomStack,
+} from './metadata-fallback'
+import { IS_WORKERD } from './streaming/net'
 import { providerFetch } from './streaming/providers/http'
 import type { AiringItem, Episode, Media, MediaDetail } from './types'
 
@@ -13,6 +21,7 @@ interface SwrEntry {
 const g = globalThis as {
   __nyanimeGqlSwr?: Map<string, SwrEntry>
   __nyanimeGqlInFlight?: Map<string, Promise<unknown>>
+  __nyanimeAnilistBlockedUntil?: number
 }
 const memCache = g.__nyanimeGqlSwr ?? new Map<string, SwrEntry>()
 const inFlight = g.__nyanimeGqlInFlight ?? new Map<string, Promise<unknown>>()
@@ -20,6 +29,9 @@ g.__nyanimeGqlSwr = memCache
 g.__nyanimeGqlInFlight = inFlight
 
 async function fetchGqlFresh<T>(query: string, variables: Record<string, unknown>, freshMs: number, key: string): Promise<T> {
+  if (IS_WORKERD && g.__nyanimeAnilistBlockedUntil && g.__nyanimeAnilistBlockedUntil > Date.now()) {
+    throw new Error('AniList request failed: edge WAF blocked')
+  }
   const existing = inFlight.get(key)
   if (existing) return existing as Promise<T>
 
@@ -29,12 +41,19 @@ async function fetchGqlFresh<T>(query: string, variables: Record<string, unknown
       try {
         const res = await providerFetch(ENDPOINT, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'User-Agent': 'NyAnime/4.0 (+https://www.nyanime.qd.je)',
+          },
           body: JSON.stringify({ query, variables }),
           timeoutMs: 8000,
         })
         const json = (await res.json().catch(() => null)) as { data?: T; errors?: Array<{ message?: string }> } | null
         if (!res.ok || !json || json.errors) {
+          if (res.status === 403 && IS_WORKERD) {
+            g.__nyanimeAnilistBlockedUntil = Date.now() + 10 * 60 * 1000
+          }
           const message = json?.errors?.[0]?.message ?? `HTTP ${res.status}`
           throw new Error(`AniList request failed: ${message}`)
         }
@@ -139,36 +158,40 @@ export type HomeData = {
 
 export async function getHome(): Promise<HomeData> {
   const seasonInfo = currentSeason()
-  const data = await gql<{
-    trending: PageOf<Media>
-    popular: PageOf<Media>
-    season: PageOf<Media>
-    fresh: PageOf<Media>
-    top: PageOf<Media>
-  }>(
-    `${CARD}
-    query Home($season: MediaSeason, $year: Int) {
-      trending: Page(perPage: 18) { media(type: ANIME, sort: TRENDING_DESC, isAdult: false) { ...card } }
-      popular: Page(perPage: 18) { media(type: ANIME, sort: POPULARITY_DESC, isAdult: false) { ...card } }
-      season: Page(perPage: 18) {
-        pageInfo { total hasNextPage currentPage }
-        media(type: ANIME, season: $season, seasonYear: $year, sort: POPULARITY_DESC, isAdult: false) { ...card }
-      }
-      fresh: Page(perPage: 18) {
-        media(type: ANIME, status: RELEASING, sort: START_DATE_DESC, popularity_greater: 3000, isAdult: false) { ...card }
-      }
-      top: Page(perPage: 18) { media(type: ANIME, sort: SCORE_DESC, isAdult: false) { ...card } }
-    }`,
-    seasonInfo,
-  )
-  return {
-    trending: data.trending.media,
-    popular: data.popular.media,
-    season: data.season.media,
-    seasonTotal: data.season.pageInfo?.total ?? data.season.media.length,
-    fresh: data.fresh.media,
-    top: data.top.media,
-    seasonInfo,
+  try {
+    const data = await gql<{
+      trending: PageOf<Media>
+      popular: PageOf<Media>
+      season: PageOf<Media>
+      fresh: PageOf<Media>
+      top: PageOf<Media>
+    }>(
+      `${CARD}
+      query Home($season: MediaSeason, $year: Int) {
+        trending: Page(perPage: 18) { media(type: ANIME, sort: TRENDING_DESC, isAdult: false) { ...card } }
+        popular: Page(perPage: 18) { media(type: ANIME, sort: POPULARITY_DESC, isAdult: false) { ...card } }
+        season: Page(perPage: 18) {
+          pageInfo { total hasNextPage currentPage }
+          media(type: ANIME, season: $season, seasonYear: $year, sort: POPULARITY_DESC, isAdult: false) { ...card }
+        }
+        fresh: Page(perPage: 18) {
+          media(type: ANIME, status: RELEASING, sort: START_DATE_DESC, popularity_greater: 3000, isAdult: false) { ...card }
+        }
+        top: Page(perPage: 18) { media(type: ANIME, sort: SCORE_DESC, isAdult: false) { ...card } }
+      }`,
+      seasonInfo,
+    )
+    return {
+      trending: data.trending.media,
+      popular: data.popular.media,
+      season: data.season.media,
+      seasonTotal: data.season.pageInfo?.total ?? data.season.media.length,
+      fresh: data.fresh.media,
+      top: data.top.media,
+      seasonInfo,
+    }
+  } catch {
+    return fallbackGetHome(seasonInfo)
   }
 }
 
@@ -193,43 +216,47 @@ export async function getAiring(days = 7): Promise<AiringItem[]> {
     ),
   )
   const seen = new Set<number>()
-  return pages
+  const items = pages
     .flatMap((p) => p.Page.airingSchedules)
     .filter((a) => !a.media.isAdult && a.media.popularity > 1500 && !seen.has(a.id) && seen.add(a.id))
+  if (items.length > 0) return items
+  return fallbackGetAiring()
 }
 
 export async function getAnime(id: number): Promise<MediaDetail | null> {
-  const data = await gql<{ Media: MediaDetail | null }>(
-    `${CARD}
-    query Detail($id: Int) {
-      Media(id: $id, type: ANIME) {
-        ...card
-        source
-        streamingEpisodes { title thumbnail }
-        characters(sort: [ROLE, RELEVANCE], perPage: 16) {
-          edges {
-            role
-            node { id name { full native } image { large } }
-            voiceActors(language: JAPANESE) { id name { full native } image { medium } }
+  try {
+    const data = await gql<{ Media: MediaDetail | null }>(
+      `${CARD}
+      query Detail($id: Int) {
+        Media(id: $id, type: ANIME) {
+          ...card
+          source
+          streamingEpisodes { title thumbnail }
+          characters(sort: [ROLE, RELEVANCE], perPage: 16) {
+            edges {
+              role
+              node { id name { full native } image { large } }
+              voiceActors(language: JAPANESE) { id name { full native } image { medium } }
+            }
           }
-        }
-        relations {
-          edges {
-            relationType
-            node { id type format status seasonYear title { romaji english native } coverImage { large color } }
+          relations {
+            edges {
+              relationType
+              node { id type format status seasonYear title { romaji english native } coverImage { large color } }
+            }
           }
+          recommendations(perPage: 12, sort: RATING_DESC) { nodes { mediaRecommendation { ...card } } }
+          airingSchedule(perPage: 50) { nodes { episode airingAt } }
         }
-        recommendations(perPage: 12, sort: RATING_DESC) { nodes { mediaRecommendation { ...card } } }
-        airingSchedule(perPage: 50) { nodes { episode airingAt } }
-      }
-    }`,
-    { id },
-    1800,
-  ).catch((err: Error) => {
-    if (err.message.includes('Not Found')) return { Media: null }
-    throw err
-  })
-  return data.Media
+      }`,
+      { id },
+      1800,
+    )
+    return data.Media
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('Not Found')) return null
+    return fallbackGetAnime(id)
+  }
 }
 
 export function buildEpisodes(m: MediaDetail): Episode[] {
@@ -284,31 +311,35 @@ export const SORTS: Record<string, { label: string; value: string }> = {
 export async function browseAnime(params: BrowseParams) {
   const sortKey = params.sort && SORTS[params.sort] ? params.sort : params.q ? 'relevance' : 'trending'
   const sort = sortKey === 'relevance' ? ['SEARCH_MATCH'] : [SORTS[sortKey].value]
-  const data = await gql<{ Page: PageOf<Media> }>(
-    `${CARD}
-    query Browse($page: Int, $search: String, $genres: [String], $year: Int, $season: MediaSeason, $format: MediaFormat, $status: MediaStatus, $scoreMin: Int, $sort: [MediaSort]) {
-      Page(page: $page, perPage: 30) {
-        pageInfo { total hasNextPage currentPage }
-        media(type: ANIME, isAdult: false, search: $search, genre_in: $genres, seasonYear: $year, season: $season, format: $format, status: $status, averageScore_greater: $scoreMin, sort: $sort) { ...card }
-      }
-    }`,
-    {
-      page: params.page ?? 1,
-      search: params.q || undefined,
-      genres: params.genres?.length ? params.genres : undefined,
-      year: params.year || undefined,
-      season: params.season || undefined,
-      format: params.format || undefined,
-      status: params.status || undefined,
-      scoreMin: params.scoreMin ? params.scoreMin * 10 - 1 : undefined,
-      sort,
-    },
-    600,
-  )
-  return {
-    media: data.Page.media,
-    total: data.Page.pageInfo?.total ?? data.Page.media.length,
-    hasNextPage: data.Page.pageInfo?.hasNextPage ?? false,
+  try {
+    const data = await gql<{ Page: PageOf<Media> }>(
+      `${CARD}
+      query Browse($page: Int, $search: String, $genres: [String], $year: Int, $season: MediaSeason, $format: MediaFormat, $status: MediaStatus, $scoreMin: Int, $sort: [MediaSort]) {
+        Page(page: $page, perPage: 30) {
+          pageInfo { total hasNextPage currentPage }
+          media(type: ANIME, isAdult: false, search: $search, genre_in: $genres, seasonYear: $year, season: $season, format: $format, status: $status, averageScore_greater: $scoreMin, sort: $sort) { ...card }
+        }
+      }`,
+      {
+        page: params.page ?? 1,
+        search: params.q || undefined,
+        genres: params.genres?.length ? params.genres : undefined,
+        year: params.year || undefined,
+        season: params.season || undefined,
+        format: params.format || undefined,
+        status: params.status || undefined,
+        scoreMin: params.scoreMin ? params.scoreMin * 10 - 1 : undefined,
+        sort,
+      },
+      600,
+    )
+    return {
+      media: data.Page.media,
+      total: data.Page.pageInfo?.total ?? data.Page.media.length,
+      hasNextPage: data.Page.pageInfo?.hasNextPage ?? false,
+    }
+  } catch {
+    return fallbackBrowseAnime(params)
   }
 }
 
@@ -334,60 +365,73 @@ export type GroupedSearchResponse = {
 }
 
 export async function quickSearch(q: string): Promise<GroupedSearchResponse> {
-  const data = await gql<{
-    anime: { media: Media[] }
-    characters: { characters: GroupedSearchResponse['characters'] }
-    studios: { studios: GroupedSearchResponse['studios'] }
-  }>(
-    `${CARD}
-    query Quick($search: String) {
-      anime: Page(perPage: 6) {
-        media(type: ANIME, isAdult: false, search: $search, sort: [SEARCH_MATCH, POPULARITY_DESC]) { ...card }
-      }
-      characters: Page(perPage: 4) {
-        characters(search: $search, sort: [SEARCH_MATCH, FAVOURITES_DESC]) {
-          id
-          name { full native }
-          image { medium }
-          media(perPage: 1, type: ANIME, sort: POPULARITY_DESC) {
-            nodes { id title { english romaji native } }
+  try {
+    const data = await gql<{
+      anime: { media: Media[] }
+      characters: { characters: GroupedSearchResponse['characters'] }
+      studios: { studios: GroupedSearchResponse['studios'] }
+    }>(
+      `${CARD}
+      query Quick($search: String) {
+        anime: Page(perPage: 6) {
+          media(type: ANIME, isAdult: false, search: $search, sort: [SEARCH_MATCH, POPULARITY_DESC]) { ...card }
+        }
+        characters: Page(perPage: 4) {
+          characters(search: $search, sort: [SEARCH_MATCH, FAVOURITES_DESC]) {
+            id
+            name { full native }
+            image { medium }
+            media(perPage: 1, type: ANIME, sort: POPULARITY_DESC) {
+              nodes { id title { english romaji native } }
+            }
           }
         }
-      }
-      studios: Page(perPage: 4) {
-        studios(search: $search, sort: SEARCH_MATCH) {
-          id
-          name
-          media(perPage: 1, sort: POPULARITY_DESC, isMain: true) {
-            nodes { id title { english romaji native } coverImage { medium color } }
+        studios: Page(perPage: 4) {
+          studios(search: $search, sort: SEARCH_MATCH) {
+            id
+            name
+            media(perPage: 1, sort: POPULARITY_DESC, isMain: true) {
+              nodes { id title { english romaji native } coverImage { medium color } }
+            }
           }
         }
-      }
-    }`,
-    { search: q },
-    3600,
-  )
-  return {
-    media: data.anime.media,
-    characters: data.characters.characters,
-    studios: data.studios.studios,
+      }`,
+      { search: q },
+      3600,
+    )
+    return {
+      media: data.anime.media,
+      characters: data.characters.characters,
+      studios: data.studios.studios,
+    }
+  } catch {
+    const res = await fallbackBrowseAnime({ q, page: 1 }).catch(() => ({ media: [] as Media[] }))
+    return {
+      media: res.media.slice(0, 6),
+      characters: [],
+      studios: [],
+    }
   }
 }
 
 export async function getRandomStack(count = 5) {
-  const page = 1 + Math.floor(Math.random() * 15)
-  const data = await gql<{ Page: { media: Media[] } }>(
-    `${CARD}
-    query Random($page: Int) { Page(page: $page, perPage: 25) { media(type: ANIME, isAdult: false, sort: POPULARITY_DESC) { ...card } } }`,
-    { page },
-    3600,
-  )
-  const list = [...data.Page.media].filter((m) => m.coverImage.extraLarge || m.coverImage.large)
-  for (let i = list.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1))
-    ;[list[i], list[j]] = [list[j], list[i]]
+  try {
+    const page = 1 + Math.floor(Math.random() * 15)
+    const data = await gql<{ Page: { media: Media[] } }>(
+      `${CARD}
+      query Random($page: Int) { Page(page: $page, perPage: 25) { media(type: ANIME, isAdult: false, sort: POPULARITY_DESC) { ...card } } }`,
+      { page },
+      3600,
+    )
+    const list = [...data.Page.media].filter((m) => m.coverImage.extraLarge || m.coverImage.large)
+    for (let i = list.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[list[i], list[j]] = [list[j], list[i]]
+    }
+    return list.slice(0, count)
+  } catch {
+    return fallbackGetRandomStack(count)
   }
-  return list.slice(0, count)
 }
 
 export async function getRandomId() {

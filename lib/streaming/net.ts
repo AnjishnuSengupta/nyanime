@@ -11,8 +11,14 @@ import { Readable } from 'node:stream'
 import type { IncomingMessage } from 'node:http'
 import { assertSafeExternalUrl, createSafeLookup } from './ssrf-guard'
 
-const IS_WORKERD =
-  typeof navigator !== 'undefined' && /Cloudflare-Workers/i.test(navigator.userAgent || '')
+export const IS_WORKERD =
+  (typeof navigator !== 'undefined' && /Cloudflare-Workers/i.test(navigator.userAgent || '')) ||
+  typeof (globalThis as Record<string, unknown>).WebSocketPair !== 'undefined' ||
+  Boolean(
+    typeof process !== 'undefined' &&
+      process.versions &&
+      (process.versions as Record<string, unknown>).workerd
+  )
 
 const DNS_V4 = ['1.1.1.1', '8.8.8.8', '1.0.0.1', '8.8.4.4']
 const DNS_V6 = ['2606:4700:4700::1111', '2001:4860:4860::8888']
@@ -143,8 +149,8 @@ const agentOptions: https.AgentOptions = {
   autoSelectFamilyAttemptTimeout: 1500,
 }
 
-export const streamHttpAgent = new http.Agent(agentOptions)
-export const streamHttpsAgent = new https.Agent(agentOptions)
+export const streamHttpAgent = IS_WORKERD ? (undefined as unknown as http.Agent) : new http.Agent(agentOptions)
+export const streamHttpsAgent = IS_WORKERD ? (undefined as unknown as https.Agent) : new https.Agent(agentOptions)
 
 let globalAgentsInstalled = false
 export function initGlobalNetworkAgents(): void {

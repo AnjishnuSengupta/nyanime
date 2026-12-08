@@ -5,7 +5,7 @@
 import dns from 'node:dns'
 import http from 'node:http'
 import https from 'node:https'
-import { customDnsLookup, streamHttpAgent, streamHttpsAgent } from '../net'
+import { IS_WORKERD, customDnsLookup, streamHttpAgent, streamHttpsAgent } from '../net'
 import { assertSafeExternalUrl, createSafeLookup } from '../ssrf-guard'
 
 export const DEFAULT_UA =
@@ -30,18 +30,78 @@ export interface ProviderResponse {
   json: <T = unknown>() => Promise<T>
 }
 
+async function providerFetchViaWebFetch(
+  urlStr: string,
+  options: ProviderFetchOptions,
+  maxRedirects: number,
+  effectiveSignal: AbortSignal
+): Promise<ProviderResponse> {
+  const { method = 'GET', headers = {}, body = null } = options
+  let currentUrl = urlStr
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    await assertSafeExternalUrl(currentUrl)
+    const reqHeaders = new Headers({ 'User-Agent': DEFAULT_UA })
+    for (const [k, v] of Object.entries(headers)) {
+      if (v !== undefined) reqHeaders.set(k, v)
+    }
+    const fetchBody =
+      body === null || body === undefined
+        ? undefined
+        : Buffer.isBuffer(body)
+          ? new Uint8Array(body)
+          : body
+    const res = await fetch(currentUrl, {
+      method,
+      headers: reqHeaders,
+      body: fetchBody,
+      redirect: 'manual',
+      signal: effectiveSignal,
+    })
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location')
+      if (loc && hop < maxRedirects) {
+        currentUrl = new URL(loc, currentUrl).toString()
+        continue
+      }
+    }
+
+    const buf = Buffer.from(await res.arrayBuffer())
+    const textStr = buf.toString('utf8')
+    const outHeaders: http.IncomingHttpHeaders = {}
+    res.headers.forEach((value, key) => {
+      outHeaders[key.toLowerCase()] = value
+    })
+    const getSetCookie = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie
+    const setCookies =
+      typeof getSetCookie === 'function'
+        ? getSetCookie.call(res.headers)
+        : outHeaders['set-cookie']
+          ? [String(outHeaders['set-cookie'])]
+          : []
+
+    return {
+      ok: res.ok,
+      status: res.status,
+      statusText: res.statusText,
+      url: currentUrl,
+      headers: outHeaders,
+      setCookies,
+      text: async () => textStr,
+      json: async <T = unknown>() => JSON.parse(textStr) as T,
+    }
+  }
+
+  throw new Error('Too many redirects')
+}
+
 export async function providerFetch(
   urlStr: string,
   options: ProviderFetchOptions = {},
   maxRedirects = 5
 ): Promise<ProviderResponse> {
   const { method = 'GET', headers = {}, body = null, timeoutMs = 8000, signal = null } = options
-  const url = await assertSafeExternalUrl(urlStr)
-  const isHttps = url.protocol === 'https:'
-  const mod = isHttps ? https : http
-  const baseAgent = isHttps ? streamHttpsAgent : streamHttpAgent
-  const safeLookup = createSafeLookup(customDnsLookup as typeof dns.lookup)
-
   const timeoutSignal = AbortSignal.timeout(timeoutMs)
   const effectiveSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
 
@@ -50,6 +110,16 @@ export async function providerFetch(
     err.name = 'AbortError'
     throw err
   }
+
+  if (IS_WORKERD) {
+    return providerFetchViaWebFetch(urlStr, options, maxRedirects, effectiveSignal)
+  }
+
+  const url = await assertSafeExternalUrl(urlStr)
+  const isHttps = url.protocol === 'https:'
+  const mod = isHttps ? https : http
+  const baseAgent = isHttps ? streamHttpsAgent : streamHttpAgent
+  const safeLookup = createSafeLookup(customDnsLookup as typeof dns.lookup)
 
   return new Promise((resolve, reject) => {
     let settled = false

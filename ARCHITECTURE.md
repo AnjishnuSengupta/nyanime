@@ -57,18 +57,20 @@ NyAnime v4 ships ready for Cloudflare Workers (`@opennextjs/cloudflare`) as well
 
 | Artifact | Purpose |
 |:---------|:--------|
-| `wrangler.jsonc` | Configures Worker entry (`.open-next/worker.js`), static `ASSETS` binding, `WORKER_SELF_REFERENCE`, `nodejs_compat`, `placement.mode = "smart"`, and `observability` logs + traces |
-| `open-next.config.ts` | Configures `@opennextjs/cloudflare` Worker bundler |
+| `wrangler.jsonc` | Configures Worker `nyanime-v2` (`.open-next/worker.js`), static `ASSETS`, `WORKER_SELF_REFERENCE`, `nodejs_compat`, `placement.mode = "smart"`, and `observability` logs + traces |
+| `open-next.config.ts` | Configures `@opennextjs/cloudflare` with `staticAssetsIncrementalCache` (`cdn-cgi/_next_cache`) so pre-rendered routes serve directly from Worker assets |
+| `scripts/build-pages-proxy.mjs` | Generates `.pages-dist/_worker.js` for the `nyanime-v2` Cloudflare Pages project (`www.nyanime.qd.je`), forwarding requests over the `NYANIME_WORKER` Service Binding to `nyanime-v2` Worker |
 | `public/_headers` | Edge caching for immutable `/_next/static/*` assets, `/og-image.png`, icons, no-cache `/sw.js`, and security headers (`COOP: same-origin-allow-popups`, `X-Frame-Options: DENY`) |
-| `next.config.mjs` | Initializes OpenNext Cloudflare dev bindings (`initOpenNextCloudflareForDev()`), keeps `images: { unoptimized: true }`, optimizes package imports (`lucide-react`, `motion`, `gsap`), and marks `firebase-admin` as external |
-| `lib/streaming/net.ts` | Uses Node `http`/`https` + `1.1.1.1`/`8.8.8.8` DNS on Node.js, and falls back to SSRF-validated global `fetch` inside Cloudflare Workerd edge isolates where UDP DNS sockets are restricted |
+| `next.config.mjs` | Initializes OpenNext Cloudflare dev bindings (`initOpenNextCloudflareForDev()` in dev), sets `output: 'standalone'`, keeps `images: { unoptimized: true }`, optimizes package imports (`lucide-react`, `motion`, `gsap`), and marks `firebase-admin` as external |
+| `lib/streaming/net.ts` & `providers/http.ts` | Uses Node `http`/`https` + `1.1.1.1`/`8.8.8.8` DNS on Node.js, and routes through SSRF-validated native `fetch` inside Cloudflare Workerd isolates |
 
 ---
 
 ## Key Architecture Modules
 
-### 1. Catalog & Metadata Layer (`lib/anilist.ts`, `app/api/browse/*`)
-- **Primary Metadata:** AniList GraphQL with in-memory SWR cache (fresh & stale TTLs, deduplicated in-flight promises, `1.1.1.1` DNS routing via `providerFetch`), plus Jikan fallback where appropriate.
+### 1. Catalog & Metadata Layer (`lib/anilist.ts`, `lib/metadata-fallback.ts`, `app/api/browse/*`)
+- **Primary Metadata:** AniList GraphQL with in-memory SWR cache (fresh & stale TTLs, deduplicated in-flight promises, `1.1.1.1` DNS routing via `providerFetch`).
+- **Edge Fallback (Cloudflare Workers):** Because `graphql.anilist.co` blocks Cloudflare Workers subrequests (`403`), `lib/anilist.ts` caches a short WAF-bypass flag per isolate and seamlessly delegates dynamic catalog, search, details, and episode lookups to `lib/metadata-fallback.ts` (**Kitsu API `?include=categories,mappings` + AniZip `api.ani.zip/mappings`**), while static `/` and `/schedule` pages serve from `staticAssetsIncrementalCache`.
 - **Image Delivery:** Direct CDN URLs (`unoptimized: true`) for instant first paint; `PosterCard` switches cleanly to `/api/media?url=...` if an image fails on the client network.
 
 ### 2. Tiered Stream Resolution (`lib/streaming/`)

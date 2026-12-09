@@ -915,8 +915,8 @@ export function PlayerShell({
               src={currentSource.embedUrl || currentSource.url}
               title={`${title} Episode ${episode}`}
               allowFullScreen
-              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
-              referrerPolicy="no-referrer"
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media; screen-wake-lock"
+              referrerPolicy="origin"
               className="h-full w-full border-0"
             />
           ) : (

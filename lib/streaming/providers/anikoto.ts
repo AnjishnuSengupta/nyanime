@@ -1,0 +1,289 @@
+import { DEFAULT_UA, providerFetch } from './http'
+import { findBestMatch, type ProviderContext } from './match'
+import { extractMegaPlayFromEmbedUrl } from './megaplay'
+import type { ProviderStreamSource } from './zokoanime'
+
+export const name = 'anikoto'
+export const tier = 1
+
+const ANIKOTO_WEB_BASE = 'https://anikototv.to'
+const ANIKOTO_API_BASE = 'https://anikotoapi.site'
+const ANIKOTO_PUBLIC_API_BASE = 'https://ani-koto-api-three.vercel.app/api'
+
+interface AnikotoCandidate {
+  id: string
+  title: string
+  subCount: number | null
+  dubCount: number | null
+  slug?: string
+}
+
+interface AnikotoSeriesResponse {
+  ok?: boolean
+  data?: {
+    episodes?: Array<{
+      number?: number
+      episode_embed_id?: string
+      embed_url?: {
+        sub?: string
+        dub?: string
+      }
+    }>
+  }
+}
+
+interface VercelAnikotoSearchResponse {
+  success?: boolean
+  results?: {
+    data?: Array<{
+      slug?: string
+      animeId?: string | number
+      title?: string
+      japaneseTitle?: string
+      sub?: number
+      dub?: number
+    }>
+  }
+}
+
+interface VercelAnikotoEpisodesResponse {
+  success?: boolean
+  results?: {
+    episodes?: Array<{
+      episode_no?: number
+      server_ids?: string
+    }>
+  }
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&#39;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim()
+}
+
+function parseAnikotoSearchHtml(html: string): AnikotoCandidate[] {
+  const results: AnikotoCandidate[] = []
+  const seen = new Set<string>()
+  const chunks = html.split('<div class="item')
+
+  for (let i = 1; i < chunks.length; i++) {
+    const chunk = chunks[i]
+    const idMatch = chunk.match(/data-tip="(\d+)"/)
+    if (!idMatch) continue
+    const id = idMatch[1]
+    if (seen.has(id)) continue
+
+    const nameMatch =
+      chunk.match(/class="name[^"]*"[^>]*>([^<]+)</) ||
+      chunk.match(/<img[^>]+alt="([^"]+)"/)
+    const title = nameMatch ? decodeHtmlEntities(nameMatch[1]) : ''
+    if (!title) continue
+
+    const subMatch = chunk.match(/class="ep-status sub"[^>]*>\s*<span>\s*(\d+)/)
+    const dubMatch = chunk.match(/class="ep-status dub"[^>]*>\s*<span>\s*(\d+)/)
+    const hrefMatch = chunk.match(/href="https?:\/\/[^/]+\/watch\/([^"/]+)/)
+
+    seen.add(id)
+    results.push({
+      id,
+      title,
+      subCount: subMatch ? parseInt(subMatch[1], 10) : null,
+      dubCount: dubMatch ? parseInt(dubMatch[1], 10) : null,
+      slug: hrefMatch?.[1],
+    })
+  }
+  return results
+}
+
+async function searchAnikoto(query: string, signal?: AbortSignal): Promise<AnikotoCandidate[]> {
+  try {
+    const res = await providerFetch(`${ANIKOTO_WEB_BASE}/filter?keyword=${encodeURIComponent(query)}`, {
+      headers: {
+        'User-Agent': DEFAULT_UA,
+        Referer: `${ANIKOTO_WEB_BASE}/`,
+      },
+      timeoutMs: 5000,
+      signal,
+    })
+    if (res.ok) {
+      const html = await res.text()
+      const parsed = parseAnikotoSearchHtml(html)
+      if (parsed.length > 0) return parsed
+    }
+  } catch {
+    // Fallback to public Vercel Anikoto API mirror
+  }
+
+  try {
+    const res = await providerFetch(`${ANIKOTO_PUBLIC_API_BASE}/search?keyword=${encodeURIComponent(query)}`, {
+      headers: { Accept: 'application/json', 'User-Agent': DEFAULT_UA },
+      timeoutMs: 5000,
+      signal,
+    })
+    if (!res.ok) return []
+    const json = (await res.json()) as VercelAnikotoSearchResponse
+    const list = json.results?.data || []
+    return list
+      .filter((item) => item.animeId && item.title)
+      .map((item) => ({
+        id: String(item.animeId),
+        title: String(item.title),
+        subCount: typeof item.sub === 'number' ? item.sub : null,
+        dubCount: typeof item.dub === 'number' ? item.dub : null,
+        slug: item.slug ? String(item.slug).replace(/\/ep-\d+$/, '') : undefined,
+      }))
+  } catch {
+    return []
+  }
+}
+
+async function resolveEpisodeEmbedUrl(
+  candidate: AnikotoCandidate,
+  episodeNumber: number,
+  audioKind: 'sub' | 'dub',
+  signal?: AbortSignal
+): Promise<string | null> {
+  try {
+    const res = await providerFetch(`${ANIKOTO_API_BASE}/series/${encodeURIComponent(candidate.id)}`, {
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': DEFAULT_UA,
+        Referer: `${ANIKOTO_WEB_BASE}/`,
+      },
+      timeoutMs: 5500,
+      signal,
+    })
+    if (res.ok) {
+      const data = (await res.json()) as AnikotoSeriesResponse
+      const episodes = data.ok && Array.isArray(data.data?.episodes) ? data.data.episodes : []
+      const ep = episodes.find((item) => Number(item.number) === episodeNumber)
+      const directEmbed = audioKind === 'dub' ? ep?.embed_url?.dub : ep?.embed_url?.sub
+      if (directEmbed) return directEmbed
+      if (ep?.episode_embed_id) {
+        return `https://megaplay.buzz/stream/s-2/${ep.episode_embed_id}/${audioKind}`
+      }
+    }
+  } catch {
+    // Fall back to public Anikoto episodes + servers chain when slug is known
+  }
+
+  if (!candidate.slug) return null
+  try {
+    const epsRes = await providerFetch(
+      `${ANIKOTO_PUBLIC_API_BASE}/episodes/${encodeURIComponent(candidate.slug)}`,
+      { headers: { Accept: 'application/json', 'User-Agent': DEFAULT_UA }, timeoutMs: 5000, signal }
+    )
+    if (!epsRes.ok) return null
+    const epsJson = (await epsRes.json()) as VercelAnikotoEpisodesResponse
+    const ep = epsJson.results?.episodes?.find((item) => Number(item.episode_no) === episodeNumber)
+    if (!ep?.server_ids) return null
+
+    const srvRes = await providerFetch(
+      `${ANIKOTO_PUBLIC_API_BASE}/servers?ids=${encodeURIComponent(ep.server_ids)}`,
+      { headers: { Accept: 'application/json', 'User-Agent': DEFAULT_UA }, timeoutMs: 5000, signal }
+    )
+    if (!srvRes.ok) return null
+    const srvJson = (await srvRes.json()) as {
+      results?: Array<{ type?: string; link_id?: string }>
+    }
+    const matchingSrv = srvJson.results?.find(
+      (s) => (s.type || '').toLowerCase() === audioKind && Boolean(s.link_id)
+    )
+    if (!matchingSrv?.link_id) return null
+
+    const streamRes = await providerFetch(
+      `${ANIKOTO_PUBLIC_API_BASE}/stream?id=${encodeURIComponent(matchingSrv.link_id)}`,
+      { headers: { Accept: 'application/json', 'User-Agent': DEFAULT_UA }, timeoutMs: 5000, signal }
+    )
+    if (!streamRes.ok) return null
+    const streamJson = (await streamRes.json()) as { results?: { url?: string | null } }
+    return streamJson.results?.url || null
+  } catch {
+    return null
+  }
+}
+
+function buildAnikotoQueries(context: ProviderContext): string[] {
+  const raw = [
+    context.titles?.english,
+    context.titles?.romaji,
+    context.titleEn,
+    context.titleRo,
+    context.title,
+    ...(context.titles?.synonyms ?? []),
+  ]
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    const clean = typeof item === 'string' ? item.trim() : ''
+    const key = clean.toLowerCase()
+    if (clean && !seen.has(key)) {
+      seen.add(key)
+      out.push(clean)
+    }
+    if (out.length >= 2) break
+  }
+  return out
+}
+
+export async function resolve(context: ProviderContext): Promise<ProviderStreamSource[]> {
+  const epNum = parseInt(String(context.episodeNumber ?? '1'), 10) || 1
+  const audio = context.audioKind === 'dub' ? 'dub' : 'sub'
+  const queries = buildAnikotoQueries(context)
+  if (queries.length === 0) throw new Error('Title required for Anikoto')
+
+  let bestCandidate: AnikotoCandidate | null = null
+  for (const q of queries) {
+    const candidates = await searchAnikoto(q, context.signal)
+    if (!candidates.length) continue
+    const matched = findBestMatch(candidates, context, {
+      extractors: {
+        getTitle: (c: AnikotoCandidate) => c.title,
+        getEpCount: (c: AnikotoCandidate) => (audio === 'dub' ? c.dubCount : c.subCount) ?? c.subCount,
+      },
+    })
+    if (matched.match) {
+      bestCandidate = matched.match
+      break
+    }
+  }
+
+  if (!bestCandidate) throw new Error('No confident match on Anikoto')
+
+  const embedUrl = await resolveEpisodeEmbedUrl(bestCandidate, epNum, audio, context.signal)
+  if (!embedUrl) throw new Error(`Episode ${epNum} (${audio}) unavailable on Anikoto`)
+
+  const embedFallback: ProviderStreamSource = {
+    url: embedUrl,
+    embedUrl,
+    type: 'embed',
+    isM3U8: false,
+    headers: { Referer: `${ANIKOTO_WEB_BASE}/` },
+    subtitleTracks: [],
+    audioKind: audio,
+    provider: 'anikoto-embed',
+    tier: 2,
+  }
+
+  // Extract direct HLS + subtitles from MegaPlay (primary node + bcdn fallback)
+  let hlsSource: ProviderStreamSource | null = null
+  const baseEmbed = embedUrl.split('?')[0]
+  for (const variantUrl of [embedUrl, `${baseEmbed}?s=bcdn`]) {
+    hlsSource = await extractMegaPlayFromEmbedUrl({
+      embedUrl: variantUrl,
+      referer: `${ANIKOTO_WEB_BASE}/`,
+      audioKind: audio,
+      providerName: name,
+      providerTier: tier,
+      signal: context.signal,
+    }).catch(() => null)
+    if (hlsSource) break
+  }
+
+  return hlsSource ? [hlsSource, embedFallback] : [embedFallback]
+}

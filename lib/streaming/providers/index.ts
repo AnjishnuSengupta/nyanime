@@ -8,6 +8,8 @@ import * as hianime from './hianime'
 import * as shonen from './shonen'
 import * as animeheaven from './animeheaven'
 import * as justanime from './justanime'
+import * as megaplay from './megaplay'
+import * as anikoto from './anikoto'
 import * as kickassanime from './kickassanime'
 import * as vidsrc from './vidsrc'
 import * as torrent from './torrent'
@@ -23,9 +25,9 @@ interface ProviderModule {
   resolve: (ctx: ProviderContext) => Promise<ProviderStreamSource[]>
 }
 
-// Lightweight JSON/XOR APIs execute first to stay well below Cloudflare Worker CPU limits;
+// Lightweight JSON/XOR/AES APIs execute first to stay well below Cloudflare Worker CPU limits;
 // multi-step HTML scrapers run only if fast providers yield nothing.
-const FAST_TIER1_PROVIDERS: ProviderModule[] = [zokoanime, justanime, shiro, shonen]
+const FAST_TIER1_PROVIDERS: ProviderModule[] = [zokoanime, justanime, megaplay, anikoto, shiro, shonen]
 const HTML_TIER1_PROVIDERS: ProviderModule[] = [hianime, kickassanime, animeheaven]
 const TIER2_PROVIDERS: ProviderModule[] = [vidsrc]
 
@@ -211,6 +213,12 @@ function getProviderScore(source: ProviderStreamSource): number {
     case 'zokoanime':
       score += 20
       break
+    case 'anikoto':
+      score += 19
+      break
+    case 'megaplay':
+      score += 18
+      break
     case 'shiro':
       score += 18
       break
@@ -228,6 +236,9 @@ function getProviderScore(source: ProviderStreamSource): number {
       break
     case 'animeheaven':
       score += 10
+      break
+    case 'anikoto-embed':
+      score += 8
       break
     default:
       break
@@ -256,7 +267,7 @@ async function runProviderTier(
           ...src,
           providerName: src.provider || p.name,
           latency,
-          score: getProviderScore({ ...src, provider: src.provider || p.name, tier: p.tier }),
+          score: getProviderScore({ ...src, provider: src.provider || p.name, tier: src.tier ?? p.tier }),
           tracks: Array.isArray(src.subtitleTracks) ? src.subtitleTracks : [],
         }))
       } catch {

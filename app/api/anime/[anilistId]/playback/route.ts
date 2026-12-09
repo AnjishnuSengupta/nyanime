@@ -142,9 +142,23 @@ export async function GET(
       (a, b) => (b.score || 0) - (a.score || 0) || (a.latency || 99999) - (b.latency || 99999)
     )
 
-    const orderedNormalSources = [...uniqueDirectSources, ...embedApiSources].map((src, idx) => ({
+    const uniqueEmbedSources: typeof embedApiSources = []
+    const embedSeen = new Set<string>()
+    embedApiSources.sort((a, b) => (b.score || 0) - (a.score || 0))
+    for (const emb of embedApiSources) {
+      const key = emb.providerName || emb.provider || emb.url
+      if (!embedSeen.has(key)) {
+        embedSeen.add(key)
+        uniqueEmbedSources.push(emb)
+      }
+    }
+
+    const orderedNormalSources = [...uniqueDirectSources, ...uniqueEmbedSources].map((src, idx) => ({
       ...src,
-      quality: `Server ${idx + 1}`,
+      quality:
+        (src.providerName || src.provider) === 'anikoto-embed'
+          ? 'Anikoto'
+          : `Server ${idx + 1}`,
     }))
 
     const normalizedTorrentSources = torrentSources.map((src) => ({

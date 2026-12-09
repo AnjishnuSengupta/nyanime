@@ -1,11 +1,12 @@
 'use client'
 
+import Link from 'next/link'
 import { useEffect, useState } from 'react'
-import { CornerDownRight, Heart, MessageSquare, Send, Trash2 } from 'lucide-react'
-import { SectionHeading } from '@/components/cel/motifs'
-import { useNow } from '@/hooks/use-client-env'
-import { getAvatar } from '@/lib/avatars'
-import { isFirebaseConfigured } from '@/lib/firebase'
+import { Heart, MessageSquare, Reply, Send, Trash2 } from 'lucide-react'
+import { useUserState } from '@/lib/user-store'
+import { resolveAvatar } from '@/lib/avatars'
+import { AvatarBadge } from '@/components/ui/avatar-badge'
+import { getFirebaseClient, isFirebaseConfigured } from '@/lib/firebase'
 import {
   deleteFirestoreComment,
   postFirestoreComment,
@@ -14,389 +15,425 @@ import {
   toggleFirestoreCommentLike,
   type FirestoreComment,
 } from '@/lib/firebase-comments'
-import { useUserState, userActions, type CommentItem } from '@/lib/user-store'
 import { cn } from '@/lib/utils'
 
-function formatRelative(ts: number, now: number) {
-  if (!now || ts === 0) return 'Studio note'
-  const mins = Math.max(1, Math.floor((now - ts) / 60_000))
-  if (mins < 60) return `${mins}m ago`
-  const hrs = Math.floor(mins / 60)
-  if (hrs < 24) return `${hrs}h ago`
-  return `${Math.floor(hrs / 24)}d ago`
+function formatCommentTime(date: Date): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000))
+  if (diffSec < 60) return 'Just now'
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`
+  if (diffSec < 604800) return `${Math.floor(diffSec / 86400)}d ago`
+  return date.toLocaleDateString()
 }
 
-const SEEDED: CommentItem[] = [
-  {
-    id: 'seed-1',
-    author: 'Key Animator #04',
-    avatar: '3',
-    text: 'The background art and keyframe timing in the first episode set the whole tone right away.',
-    createdAt: 0,
-    replies: [
-      {
-        id: 'seed-1-r1',
-        author: 'Compositor #12',
-        avatar: '11',
-        text: 'Agreed, the lighting pass on the night scenes is unusually clean.',
-        createdAt: 0,
-      },
-    ],
-  },
-]
-
-function FirestoreReplyList({ animeId, parentId }: { animeId: number; parentId: string }) {
-  const now = useNow()
+function ReplyThread({
+  animeId,
+  parentCommentId,
+  currentUid,
+  onLike,
+  onDelete,
+}: {
+  animeId: number
+  parentCommentId: string
+  currentUid?: string
+  onLike: (commentId: string, currentlyLiked: boolean) => Promise<void>
+  onDelete: (commentId: string) => Promise<void>
+}) {
   const [replies, setReplies] = useState<FirestoreComment[]>([])
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    const unsub = subscribeCommentReplies(animeId, parentId, setReplies)
-    return () => unsub()
-  }, [animeId, parentId])
+    const unsub = subscribeCommentReplies(
+      animeId,
+      parentCommentId,
+      (rows) => {
+        setReplies(rows)
+        setError(null)
+      },
+      (err) => setError(err.message),
+    )
+    return unsub
+  }, [animeId, parentCommentId])
+
+  if (error) {
+    return <p className="mt-2 border-l border-rule pl-4 text-xs text-destructive">{error}</p>
+  }
 
   if (replies.length === 0) return null
 
   return (
-    <ul className="ml-12 flex flex-col gap-3 border-l border-rule pl-4">
+    <div className="mt-3 flex flex-col gap-3 border-l border-rule pl-4">
       {replies.map((rep) => {
-        const av = getAvatar(Number(rep.avatar) || 0)
+        const liked = Boolean(currentUid && rep.likes.includes(currentUid))
+        const isOwn = Boolean(currentUid && rep.userId === currentUid)
         return (
-          <li key={rep.id} className="flex items-start gap-2.5 pt-1">
-            <span
-              lang="ja"
-              className="flex size-7 shrink-0 items-center justify-center rounded border border-rule text-sm font-bold text-paper"
-              style={{ backgroundColor: `${av.tint}22` }}
-            >
-              {av.kanji}
-            </span>
+          <div key={rep.id} className="flex gap-2.5 text-sm">
+            <AvatarBadge
+              avatar={rep.avatar}
+              seed={rep.username}
+              alt={rep.username}
+              className="mt-0.5 size-6 text-[10px]"
+            />
             <div className="min-w-0 flex-1">
-              <div className="flex items-baseline gap-2">
-                <span className="text-sm font-medium text-paper">{rep.username}</span>
-                <span className="text-sm text-graphite tabular">{formatRelative(rep.createdAt.getTime(), now)}</span>
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="flex items-baseline gap-2">
+                  <span className="font-medium text-paper">{rep.username}</span>
+                  <span className="text-xs text-graphite">{formatCommentTime(rep.createdAt)}</span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => void onLike(rep.id, liked)}
+                    className={cn(
+                      'flex items-center gap-1 text-xs transition-colors',
+                      liked ? 'text-blueline' : 'text-graphite hover:text-paper',
+                    )}
+                    aria-label={liked ? 'Unlike reply' : 'Like reply'}
+                  >
+                    <Heart className={cn('size-3', liked && 'fill-current')} aria-hidden />
+                    {rep.likes.length}
+                  </button>
+                  {isOwn ? (
+                    <button
+                      type="button"
+                      onClick={() => void onDelete(rep.id)}
+                      className="text-graphite transition-colors hover:text-destructive"
+                      aria-label="Delete reply"
+                    >
+                      <Trash2 className="size-3.5" aria-hidden />
+                    </button>
+                  ) : null}
+                </div>
               </div>
-              <p className="mt-0.5 text-sm leading-relaxed text-paper/90">{rep.text}</p>
+              <p className="mt-0.5 whitespace-pre-wrap text-paper/85">{rep.text}</p>
             </div>
-          </li>
+          </div>
         )
       })}
-    </ul>
+    </div>
   )
 }
 
 export function CommentsSection({ animeId }: { animeId: number }) {
   const state = useUserState()
-  const now = useNow()
-  const localComments = state.comments[animeId] ?? []
-
-  const [cloudComments, setCloudComments] = useState<FirestoreComment[]>([])
-  const [cloudReady, setCloudReady] = useState(false)
-  const [text, setText] = useState('')
-  const [replyTo, setReplyTo] = useState<string | null>(null)
+  const [body, setBody] = useState('')
+  const [replyFor, setReplyFor] = useState<string | null>(null)
   const [replyText, setReplyText] = useState('')
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({ 'seed-1': true })
+  const [submitting, setSubmitting] = useState(false)
+  const [replySubmitting, setReplySubmitting] = useState(false)
+  const [loading, setLoading] = useState(isFirebaseConfigured)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [reloadNonce, setReloadNonce] = useState(0)
+  const [comments, setComments] = useState<FirestoreComment[]>([])
+  const [firebaseUid, setFirebaseUid] = useState<string | undefined>(state.user.uid)
 
+  // Keep actual Firebase Auth UID synced so Firestore rule checks always reflect true session state
   useEffect(() => {
     if (!isFirebaseConfigured) return
+    let active = true
+    let unsub: (() => void) | undefined
+    void (async () => {
+      const [client, { onAuthStateChanged }] = await Promise.all([
+        getFirebaseClient(),
+        import('firebase/auth'),
+      ])
+      if (!client || !active) return
+      setFirebaseUid(client.auth.currentUser?.uid)
+      unsub = onAuthStateChanged(client.auth, (user) => {
+        if (active) setFirebaseUid(user?.uid)
+      })
+    })()
+    return () => {
+      active = false
+      unsub?.()
+    }
+  }, [])
+
+  // Real-time public Firestore subscription (available to all visitors)
+  useEffect(() => {
+    if (!isFirebaseConfigured) {
+      setLoading(false)
+      setLoadError('Cloud comments require Firebase configuration.')
+      return
+    }
+    setLoading(true)
+    setLoadError(null)
     const unsub = subscribeTopLevelComments(
       animeId,
-      (list) => {
-        setCloudComments(list)
-        setCloudReady(true)
+      (rows) => {
+        setComments(rows)
+        setLoading(false)
+        setLoadError(null)
       },
-      () => setCloudReady(false)
+      (err) => {
+        setLoading(false)
+        setLoadError(err.message)
+      },
     )
-    return () => unsub()
-  }, [animeId])
+    return unsub
+  }, [animeId, reloadNonce])
 
-  const useCloud = isFirebaseConfigured && cloudReady && Boolean(state.user.uid)
-  const uid = state.user.uid
+  const activeUid = firebaseUid
+  const canPost = Boolean(isFirebaseConfigured && activeUid)
+  const userAvatar = resolveAvatar(state.user.photoUrl || state.user.avatarId, state.user.name)
 
-  const submitTop = async () => {
-    const clean = text.trim()
-    if (!clean) return
-    setText('')
-    if (isFirebaseConfigured && uid) {
-      await postFirestoreComment(animeId, uid, state.user.name, String(state.user.avatarId), clean, null).catch(() => {
-        userActions.addComment(animeId, clean)
-      })
-    } else {
-      userActions.addComment(animeId, clean)
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const clean = body.trim()
+    if (!clean || submitting) return
+    if (!activeUid) {
+      setActionError('Sign in with your account to post a comment.')
+      return
+    }
+    setSubmitting(true)
+    setActionError(null)
+    try {
+      await postFirestoreComment(animeId, activeUid, state.user.name, userAvatar.url, clean, null)
+      setBody('')
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to post comment.')
+    } finally {
+      setSubmitting(false)
     }
   }
 
-  const submitReply = async (parentId: string) => {
+  const submitReply = async (e: React.FormEvent, parentId: string) => {
+    e.preventDefault()
     const clean = replyText.trim()
-    if (!clean) return
-    setReplyText('')
-    setReplyTo(null)
-    setExpanded((e) => ({ ...e, [parentId]: true }))
-    if (isFirebaseConfigured && uid && !parentId.startsWith('seed-')) {
-      await postFirestoreComment(animeId, uid, state.user.name, String(state.user.avatarId), clean, parentId).catch(() => {
-        userActions.addComment(animeId, clean, parentId)
-      })
-    } else {
-      userActions.addComment(animeId, clean, parentId)
+    if (!clean || replySubmitting) return
+    if (!activeUid) {
+      setActionError('Sign in with your account to reply.')
+      return
+    }
+    setReplySubmitting(true)
+    setActionError(null)
+    try {
+      await postFirestoreComment(animeId, activeUid, state.user.name, userAvatar.url, clean, parentId)
+      setReplyText('')
+      setReplyFor(null)
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to post reply.')
+    } finally {
+      setReplySubmitting(false)
     }
   }
 
-  const combinedLocal = [...localComments, ...SEEDED]
-  const totalCount = (cloudReady ? cloudComments.length : 0) + combinedLocal.length
+  const handleLike = async (commentId: string, currentlyLiked: boolean) => {
+    if (!activeUid) {
+      setActionError('Sign in to like comments.')
+      return
+    }
+    setActionError(null)
+    try {
+      await toggleFirestoreCommentLike(animeId, commentId, activeUid, currentlyLiked)
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to update like.')
+    }
+  }
+
+  const handleDelete = async (commentId: string) => {
+    if (!activeUid) return
+    setActionError(null)
+    try {
+      await deleteFirestoreComment(animeId, commentId)
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to delete comment.')
+    }
+  }
 
   return (
-    <div className="flex flex-col gap-6">
-      <SectionHeading eyebrow="Notes" title={`Comments (${totalCount})`} />
+    <section id="comments" className="flex scroll-mt-24 flex-col gap-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <MessageSquare className="size-4 text-blueline" aria-hidden />
+          <h2 className="font-expanded text-xl font-extrabold md:text-2xl">
+            {loading ? 'Comments' : `Comments (${comments.length})`}
+          </h2>
+        </div>
+        <span className="text-sm text-graphite">
+          {canPost
+            ? `Signed in as ${state.user.name} · synced via Cloud Firestore`
+            : 'Public Firestore discussion · Sign in to comment'}
+        </span>
+      </div>
 
-      <form
-        onSubmit={(e) => {
-          e.preventDefault()
-          void submitTop()
-        }}
-        className="flex gap-3"
-      >
-        <input
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return
-              e.preventDefault()
-              void submitTop()
-            }
-          }}
-          placeholder="Add a note on the exposure sheet"
-          aria-label="Write a comment"
-          className="h-12 flex-1 rounded-md border border-rule bg-ink-1 px-4 text-base text-paper placeholder:text-graphite focus:border-blueline focus:outline-none"
-        />
-        <button
-          type="submit"
-          disabled={!text.trim()}
-          className="press flex h-12 items-center gap-2 rounded-md bg-blueline px-5 font-medium text-[var(--on-blueline)] disabled:opacity-40"
-        >
-          <Send className="size-4" aria-hidden />
-          Post
-        </button>
-      </form>
+      {canPost ? (
+        <form onSubmit={submit} className="flex flex-col gap-3 rounded-lg border border-rule bg-ink-1 p-4">
+          <div className="flex items-start gap-3">
+            <AvatarBadge
+              avatar={userAvatar.url}
+              seed={state.user.name}
+              alt={state.user.name}
+              className="mt-0.5 size-9"
+            />
+            <div className="flex flex-1 flex-col gap-2">
+              <textarea
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+                rows={2}
+                maxLength={2000}
+                placeholder="Share a note on direction, pacing, or episode highlights..."
+                aria-label="Write a comment"
+                className="w-full resize-none rounded-md border border-rule bg-ink-0 p-3 text-base text-paper placeholder:text-graphite focus:border-blueline focus:outline-none"
+              />
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-graphite tabular">{`${body.trim().length}/2000`}</span>
+                <button
+                  type="submit"
+                  disabled={!body.trim() || submitting}
+                  className="press flex h-10 items-center gap-2 rounded-md bg-blueline px-4 text-sm font-medium text-[var(--on-blueline)] disabled:opacity-40"
+                >
+                  <Send className="size-4" aria-hidden />
+                  {submitting ? 'Posting...' : 'Post comment'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </form>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rule bg-ink-1 px-4 py-3.5">
+          <p className="text-sm text-graphite">
+            Sign in with Google or email to post comments, reply to threads, and like notes.
+          </p>
+          <Link
+            href="/signin"
+            className="press flex h-10 items-center rounded-md bg-blueline px-4 text-sm font-medium text-[var(--on-blueline)]"
+          >
+            Sign in to comment
+          </Link>
+        </div>
+      )}
 
-      <ul className="flex flex-col divide-y divide-rule rounded-lg border border-rule bg-ink-1">
-        {cloudReady
-          ? cloudComments.map((c) => {
-              const av = getAvatar(Number(c.avatar) || 0)
-              const isOpen = Boolean(expanded[c.id])
-              const liked = Boolean(uid && c.likes.includes(uid))
-              const isAuthor = Boolean(uid && c.userId === uid)
-              return (
-                <li key={c.id} className="flex flex-col gap-3 p-4">
-                  <div className="flex items-start gap-3">
-                    <span
-                      lang="ja"
-                      className="flex size-9 shrink-0 items-center justify-center rounded-md border border-rule text-sm font-bold text-paper"
-                      style={{ backgroundColor: `${av.tint}22`, borderColor: `${av.tint}55` }}
-                    >
-                      {av.kanji}
-                    </span>
-                    <div className="min-w-0 flex-1">
+      {actionError ? (
+        <div className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-sm text-destructive">
+          <span>{actionError}</span>
+          {!activeUid ? (
+            <Link href="/signin" className="font-medium underline">
+              Sign in
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
+
+      {loadError ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rule bg-ink-1 px-4 py-4 text-sm text-graphite">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="press rounded-md border border-rule px-3 py-1.5 text-xs font-medium text-paper hover:border-blueline"
+          >
+            Retry
+          </button>
+        </div>
+      ) : loading ? (
+        <div className="flex flex-col gap-3">
+          {[0, 1].map((idx) => (
+            <div key={idx} className="h-20 animate-pulse rounded-lg border border-rule bg-ink-1" />
+          ))}
+        </div>
+      ) : comments.length === 0 ? (
+        <div className="rounded-lg border border-rule bg-ink-1 px-5 py-8 text-center">
+          <p className="text-sm font-medium text-paper">No comments yet for this anime.</p>
+          <p className="mt-1 text-sm text-graphite">Be the first viewer to leave an episode note.</p>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-4">
+          {comments.map((c) => {
+            const liked = Boolean(activeUid && c.likes.includes(activeUid))
+            const isOwn = Boolean(activeUid && c.userId === activeUid)
+
+            return (
+              <article key={c.id} className="rounded-lg border border-rule bg-ink-1 p-4">
+                <div className="flex gap-3">
+                  <AvatarBadge
+                    avatar={c.avatar}
+                    seed={c.username}
+                    alt={c.username}
+                    className="size-9"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
                       <div className="flex items-baseline gap-2">
                         <span className="text-sm font-medium text-paper">{c.username}</span>
-                        <span className="text-sm text-graphite tabular">{formatRelative(c.createdAt.getTime(), now)}</span>
+                        <span className="text-xs text-graphite">{formatCommentTime(c.createdAt)}</span>
                       </div>
-                      <p className="mt-1 text-base leading-relaxed text-paper/90">{c.text}</p>
-                      <div className="mt-2 flex items-center gap-4">
+                      <div className="flex items-center gap-3">
                         <button
                           type="button"
-                          disabled={!useCloud}
-                          onClick={() => uid && void toggleFirestoreCommentLike(animeId, c.id, uid, liked)}
+                          onClick={() => void handleLike(c.id, liked)}
                           className={cn(
-                            'flex items-center gap-1 text-sm',
-                            liked ? 'text-blueline' : 'text-graphite hover:text-blueline',
-                            !useCloud && 'opacity-50'
+                            'flex items-center gap-1 text-xs transition-colors',
+                            liked ? 'text-blueline' : 'text-graphite hover:text-paper',
                           )}
+                          aria-label={liked ? 'Unlike comment' : 'Like comment'}
                         >
                           <Heart className={cn('size-3.5', liked && 'fill-current')} aria-hidden />
-                          {c.likes.length > 0 ? c.likes.length : 'Like'}
+                          {c.likes.length}
                         </button>
                         <button
                           type="button"
-                          onClick={() => setReplyTo((r) => (r === c.id ? null : c.id))}
-                          className="flex items-center gap-1 text-sm text-graphite hover:text-blueline"
+                          onClick={() => {
+                            if (!activeUid) {
+                              setActionError('Sign in to reply to comments.')
+                              return
+                            }
+                            setReplyFor(replyFor === c.id ? null : c.id)
+                          }}
+                          className="flex items-center gap-1 text-xs text-graphite hover:text-blueline"
                         >
-                          <CornerDownRight className="size-3.5" aria-hidden />
+                          <Reply className="size-3.5" aria-hidden />
                           Reply
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setExpanded((e) => ({ ...e, [c.id]: !isOpen }))}
-                          aria-expanded={isOpen}
-                          className="flex items-center gap-1 text-sm text-graphite hover:text-paper"
-                        >
-                          <MessageSquare className="size-3.5" aria-hidden />
-                          {isOpen ? 'Hide replies' : 'Replies'}
-                        </button>
-                        {isAuthor ? (
+                        {isOwn ? (
                           <button
                             type="button"
-                            onClick={() => void deleteFirestoreComment(animeId, c.id)}
+                            onClick={() => void handleDelete(c.id)}
+                            className="text-graphite transition-colors hover:text-destructive"
                             aria-label="Delete comment"
-                            className="flex items-center gap-1 text-sm text-graphite hover:text-destructive"
                           >
                             <Trash2 className="size-3.5" aria-hidden />
-                            Delete
                           </button>
                         ) : null}
                       </div>
                     </div>
-                  </div>
+                    <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-paper/90">{c.text}</p>
 
-                  {replyTo === c.id ? (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault()
-                        void submitReply(c.id)
-                      }}
-                      className="ml-12 flex gap-2"
-                    >
-                      <input
-                        autoFocus
-                        value={replyText}
-                        onChange={(e) => setReplyText(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                            e.preventDefault()
-                            void submitReply(c.id)
-                          }
-                        }}
-                        placeholder="Write a reply"
-                        aria-label="Write a reply"
-                        className="h-11 flex-1 rounded-md border border-rule bg-ink-0 px-3 text-base text-paper placeholder:text-graphite focus:border-blueline focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        className="press h-11 rounded-md bg-blueline px-4 text-sm font-medium text-[var(--on-blueline)]"
-                      >
-                        Reply
-                      </button>
-                    </form>
-                  ) : null}
+                    <ReplyThread
+                      animeId={animeId}
+                      parentCommentId={c.id}
+                      currentUid={activeUid}
+                      onLike={handleLike}
+                      onDelete={handleDelete}
+                    />
 
-                  {isOpen ? <FirestoreReplyList animeId={animeId} parentId={c.id} /> : null}
-                </li>
-              )
-            })
-          : null}
-
-        {combinedLocal.map((c) => {
-          const av = getAvatar(Number(c.avatar) || 0)
-          const isOpen = Boolean(expanded[c.id])
-          return (
-            <li key={c.id} className="flex flex-col gap-3 p-4">
-              <div className="flex items-start gap-3">
-                <span
-                  lang="ja"
-                  className="flex size-9 shrink-0 items-center justify-center rounded-md border border-rule text-sm font-bold text-paper"
-                  style={{ backgroundColor: `${av.tint}22`, borderColor: `${av.tint}55` }}
-                >
-                  {av.kanji}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-sm font-medium text-paper">{c.author}</span>
-                    <span className="text-sm text-graphite tabular">{formatRelative(c.createdAt, now)}</span>
-                  </div>
-                  <p className="mt-1 text-base leading-relaxed text-paper/90">{c.text}</p>
-                  <div className="mt-2 flex items-center gap-4">
-                    {!c.id.startsWith('seed-') ? (
-                      <button
-                        type="button"
-                        onClick={() => setReplyTo((r) => (r === c.id ? null : c.id))}
-                        className="flex items-center gap-1 text-sm text-graphite hover:text-blueline"
-                      >
-                        <CornerDownRight className="size-3.5" aria-hidden />
-                        Reply
-                      </button>
-                    ) : null}
-                    {c.replies.length > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => setExpanded((e) => ({ ...e, [c.id]: !isOpen }))}
-                        aria-expanded={isOpen}
-                        className="flex items-center gap-1 text-sm text-graphite hover:text-paper"
-                      >
-                        <MessageSquare className="size-3.5" aria-hidden />
-                        {isOpen ? 'Hide replies' : `${c.replies.length} ${c.replies.length === 1 ? 'reply' : 'replies'}`}
-                      </button>
+                    {replyFor === c.id ? (
+                      <form onSubmit={(e) => void submitReply(e, c.id)} className="mt-3 flex gap-2">
+                        <input
+                          value={replyText}
+                          onChange={(e) => setReplyText(e.target.value)}
+                          maxLength={2000}
+                          placeholder={`Reply to ${c.username}...`}
+                          aria-label={`Reply to ${c.username}`}
+                          className="h-10 flex-1 rounded-md border border-rule bg-ink-0 px-3 text-base text-paper placeholder:text-graphite focus:border-blueline focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!replyText.trim() || replySubmitting}
+                          className="press h-10 rounded-md bg-blueline px-4 text-sm font-medium text-[var(--on-blueline)] disabled:opacity-45"
+                        >
+                          {replySubmitting ? 'Sending...' : 'Reply'}
+                        </button>
+                      </form>
                     ) : null}
                   </div>
                 </div>
-              </div>
-
-              {replyTo === c.id ? (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    void submitReply(c.id)
-                  }}
-                  className="ml-12 flex gap-2"
-                >
-                  <input
-                    autoFocus
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                        e.preventDefault()
-                        void submitReply(c.id)
-                      }
-                    }}
-                    placeholder="Write a reply"
-                    aria-label="Write a reply"
-                    className="h-11 flex-1 rounded-md border border-rule bg-ink-0 px-3 text-base text-paper placeholder:text-graphite focus:border-blueline focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    className="press h-11 rounded-md bg-blueline px-4 text-sm font-medium text-[var(--on-blueline)]"
-                  >
-                    Reply
-                  </button>
-                </form>
-              ) : null}
-
-              {c.replies.length > 0 ? (
-                <div
-                  className={cn(
-                    'ml-12 grid transition-[grid-template-rows] duration-300 ease-[var(--ease-out)]',
-                    isOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
-                  )}
-                >
-                  <ul className="flex flex-col gap-3 overflow-hidden border-l border-rule pl-4">
-                    {c.replies.map((rep) => {
-                      const rav = getAvatar(Number(rep.avatar) || 0)
-                      return (
-                        <li key={rep.id} className="flex items-start gap-2.5 pt-1">
-                          <span
-                            lang="ja"
-                            className="flex size-7 shrink-0 items-center justify-center rounded border border-rule text-sm font-bold text-paper"
-                            style={{ backgroundColor: `${rav.tint}22` }}
-                          >
-                            {rav.kanji}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-baseline gap-2">
-                              <span className="text-sm font-medium text-paper">{rep.author}</span>
-                              <span className="text-sm text-graphite tabular">{formatRelative(rep.createdAt, now)}</span>
-                            </div>
-                            <p className="mt-0.5 text-sm leading-relaxed text-paper/90">{rep.text}</p>
-                          </div>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                </div>
-              ) : null}
-            </li>
-          )
-        })}
-      </ul>
-    </div>
+              </article>
+            )
+          })}
+        </div>
+      )}
+    </section>
   )
 }

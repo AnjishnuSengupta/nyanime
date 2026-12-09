@@ -196,26 +196,100 @@ export interface ProxyResponse {
   contentType: string
   getHeader: (name: string) => string | null
   stream: IncomingMessage
+  webBody?: ReadableStream<Uint8Array> | null
+}
+
+export interface ProxyRequestOptions {
+  /** Keep raw Web ReadableStream in Cloudflare Workers without Readable.fromWeb overhead. */
+  rawWebBody?: boolean
+  /** Edge cache TTL (seconds) for immutable upstream segments in Workers. */
+  cacheTtlSeconds?: number
+}
+
+export function discardProxyResponse(res: ProxyResponse | null | undefined): void {
+  if (!res) return
+  try {
+    if (res.webBody && !res.webBody.locked) {
+      void res.webBody.cancel().catch(() => {})
+      return
+    }
+    res.stream.resume()
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+export async function readProxyBuffer(res: ProxyResponse, limit = 25 * 1024 * 1024): Promise<Buffer> {
+  if (res.webBody) {
+    const reader = res.webBody.getReader()
+    const chunks: Buffer[] = []
+    let totalSize = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value && value.byteLength > 0) {
+          const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+          chunks.push(buf)
+          totalSize += buf.length
+          if (totalSize >= limit) break
+        }
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    return Buffer.concat(chunks)
+  }
+  return bufferNodeStream(res.stream, limit)
 }
 
 async function proxyViaFetch(
   urlStr: string,
   headers: Record<string, string>,
-  maxRedirects = 10
+  maxRedirects = 10,
+  options: ProxyRequestOptions = {}
 ): Promise<ProxyResponse> {
   let currentUrl = urlStr
+  const hasRange = Object.keys(headers).some((k) => k.toLowerCase() === 'range')
+  const cacheTtl = !hasRange && options.cacheTtlSeconds && options.cacheTtlSeconds > 0 ? options.cacheTtlSeconds : 0
+
   for (let hop = 0; hop <= maxRedirects; hop++) {
     await assertSafeExternalUrl(currentUrl)
-    const res = await fetch(currentUrl, {
+    const init: RequestInit & { cf?: Record<string, unknown> } = {
       method: 'GET',
       headers,
       redirect: 'manual',
-    })
+    }
+    if (cacheTtl > 0) {
+      init.cf = {
+        cacheEverything: true,
+        cacheTtlByStatus: {
+          '200-299': cacheTtl,
+          '404': 5,
+          '500-599': 0,
+        },
+      }
+    }
+    const res = await fetch(currentUrl, init)
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location')
       if (loc && hop < maxRedirects) {
+        try {
+          await res.body?.cancel()
+        } catch {}
         currentUrl = new URL(loc, currentUrl).toString()
         continue
+      }
+    }
+    if (options.rawWebBody) {
+      return {
+        ok: res.ok,
+        status: res.status,
+        statusText: res.statusText,
+        contentType: res.headers.get('content-type') || '',
+        getHeader: (name: string) => res.headers.get(name),
+        stream: Readable.from([]) as unknown as IncomingMessage,
+        webBody: res.body,
       }
     }
     const stream = res.body
@@ -236,10 +310,11 @@ async function proxyViaFetch(
 export async function proxyRequest(
   urlStr: string,
   headers: Record<string, string>,
-  maxRedirects = 10
+  maxRedirects = 10,
+  options?: ProxyRequestOptions
 ): Promise<ProxyResponse> {
   if (IS_WORKERD) {
-    return proxyViaFetch(urlStr, headers, maxRedirects)
+    return proxyViaFetch(urlStr, headers, maxRedirects, options)
   }
   const url = await assertSafeExternalUrl(urlStr)
   return new Promise((resolve, reject) => {

@@ -2,6 +2,7 @@
 
 import type { User } from 'firebase/auth'
 import type { Timestamp } from 'firebase/firestore'
+import { AVATARS } from './avatars'
 import { getFirebaseClient, isFirebaseConfigured } from './firebase'
 
 export interface FirestoreWatchlistItem {
@@ -83,7 +84,7 @@ export async function ensureUserDocument(
       id: user.uid,
       username: overrides.username || user.displayName || user.email?.split('@')[0] || 'Animator',
       email: user.email || '',
-      avatar: overrides.avatar ?? user.photoURL ?? null,
+      avatar: overrides.avatar ?? user.photoURL ?? AVATARS[0].url,
       createdAt: new Date(),
       watchlist: [],
       history: [],
@@ -234,8 +235,8 @@ export async function syncProfileToFirebase(
   try {
     const client = await getFirebaseClient()
     if (!client) return
-    const { doc, updateDoc } = await import('firebase/firestore')
-    await updateDoc(doc(client.db, 'users', userId), updates)
+    const { doc, setDoc } = await import('firebase/firestore')
+    await setDoc(doc(client.db, 'users', userId), updates, { merge: true })
   } catch {
     // Non-fatal background sync
   }

@@ -1,6 +1,7 @@
 'use client'
 
 import { useSyncExternalStore } from 'react'
+import { AVATARS, findAvatarIdByUrl, getAvatar } from './avatars'
 import {
   logoutFirebase,
   removeHistoryFromFirebase,
@@ -104,7 +105,7 @@ export type UserState = {
 
 const STORAGE_KEY = 'nyanime.v4.state'
 
-export const AVATAR_COUNT = 54
+export const AVATAR_COUNT = AVATARS.length
 
 export const DEFAULT_STATE: UserState = {
   version: 1,
@@ -225,6 +226,7 @@ export const userActions = {
     writeStore((s) => ({ ...s, visitCount: s.visitCount + 1 }))
   },
   signIn(name: string, email: string, uid?: string, photoUrl?: string | null) {
+    const matchedAvatarId = findAvatarIdByUrl(photoUrl)
     writeStore((s) => ({
       ...s,
       signedIn: true,
@@ -233,6 +235,7 @@ export const userActions = {
         uid: uid ?? s.user.uid,
         name: name.trim() || 'Animator',
         email: email.trim(),
+        avatarId: matchedAvatarId ?? s.user.avatarId,
         photoUrl: photoUrl !== undefined ? photoUrl : s.user.photoUrl,
       },
     }))
@@ -249,11 +252,26 @@ export const userActions = {
     writeStore((s) => ({ ...s, theme }))
   },
   updateUser(patch: Partial<UserState['user']>) {
-    const uid = readStore().user.uid
-    if (uid && patch.name) {
-      void syncProfileToFirebase(uid, { username: patch.name })
+    const current = readStore()
+    const uid = current.user.uid
+    const nextPhotoUrl =
+      patch.avatarId !== undefined && patch.photoUrl === undefined
+        ? getAvatar(patch.avatarId).url
+        : patch.photoUrl
+    if (uid && (patch.name !== undefined || nextPhotoUrl !== undefined)) {
+      void syncProfileToFirebase(uid, {
+        ...(patch.name !== undefined ? { username: patch.name } : {}),
+        ...(nextPhotoUrl !== undefined ? { avatar: nextPhotoUrl } : {}),
+      })
     }
-    writeStore((s) => ({ ...s, user: { ...s.user, ...patch } }))
+    writeStore((s) => ({
+      ...s,
+      user: {
+        ...s.user,
+        ...patch,
+        ...(nextPhotoUrl !== undefined ? { photoUrl: nextPhotoUrl } : {}),
+      },
+    }))
   },
   updatePlayback(patch: Partial<UserState['playback']>) {
     writeStore((s) => ({ ...s, playback: { ...s.playback, ...patch } }))

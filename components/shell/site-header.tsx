@@ -9,6 +9,7 @@ import { setPaletteOpen } from '@/lib/palette-store'
 import { useUserState } from '@/lib/user-store'
 import { useNow } from '@/hooks/use-client-env'
 import { getAvatar } from '@/lib/avatars'
+import { AvatarBadge } from '@/components/ui/avatar-badge'
 import { NyAnimeMark } from '@/components/cel/nyanime-mark'
 import { RandomRiffleButton } from './random-riffle'
 
@@ -147,13 +148,12 @@ export function SiteHeader() {
             )}
           >
             {state.signedIn ? (
-              <span
-                className="flex size-8 items-center justify-center rounded-md border border-rule text-sm font-bold text-paper"
-                style={{ backgroundColor: `${avatar.tint}22`, borderColor: `${avatar.tint}66` }}
-                lang="ja"
-              >
-                {avatar.kanji}
-              </span>
+              <AvatarBadge
+                avatar={state.user.photoUrl || avatar.url}
+                seed={state.user.name}
+                alt={state.user.name}
+                className="size-8"
+              />
             ) : (
               <span className="whitespace-nowrap rounded-md border border-rule px-3 py-1.5 text-sm text-paper hover:border-blueline">
                 Sign in

@@ -104,6 +104,7 @@ export function PlayerShell({
   const hlsRef = useRef<HlsType | null>(null)
   const hlsActiveRef = useRef(false)
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const bufferingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const restoredProgressRef = useRef(false)
 
   const [sources, setSources] = useState<ClientStreamSource[]>([])
@@ -140,6 +141,11 @@ export function PlayerShell({
   const [gestureHud, setGestureHud] = useState<string | null>(null)
   const [nextCountdown, setNextCountdown] = useState<number | null>(null)
   const [nextCancelled, setNextCancelled] = useState(false)
+  const [aniSkip, setAniSkip] = useState<{
+    intro: { start: number; end: number } | null
+    outro: { start: number; end: number } | null
+  }>({ intro: null, outro: null })
+  const aniSkipQueriedLenRef = useRef<number>(0)
 
   const idleTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const lastTap = useRef<{ time: number; side: 'left' | 'right' }>({ time: 0, side: 'left' })
@@ -158,25 +164,94 @@ export function PlayerShell({
   const isTorrent = currentSource?.type === 'torrent'
   const total = durationSec > 0 ? durationSec : fallbackTotal
 
-  const hasProviderIntro =
-    Boolean(currentSource?.intro) &&
-    Number.isFinite(currentSource?.intro?.end) &&
-    (currentSource?.intro?.end ?? 0) > (currentSource?.intro?.start ?? 0) + 5
-  const introStart = hasProviderIntro ? Math.max(0, currentSource!.intro!.start) : 5
-  const introEnd = hasProviderIntro
-    ? Math.min(total > 10 ? total - 5 : currentSource!.intro!.end, currentSource!.intro!.end)
-    : Math.min(90, Math.round(total * 0.12))
+  const providerIntro =
+    currentSource?.intro &&
+    Number.isFinite(currentSource.intro.end) &&
+    currentSource.intro.end > (currentSource.intro.start ?? 0) + 5
+      ? { start: Math.max(0, currentSource.intro.start), end: Math.min(total > 10 ? total - 5 : currentSource.intro.end, currentSource.intro.end) }
+      : null
+  const activeIntro = providerIntro ?? aniSkip.intro
+  const hasIntro = Boolean(activeIntro && activeIntro.end > activeIntro.start + 5)
+  const introStart = hasIntro ? activeIntro!.start : 0
+  const introEnd = hasIntro ? activeIntro!.end : 0
 
-  const hasProviderOutro =
-    Boolean(currentSource?.outro) &&
-    Number.isFinite(currentSource?.outro?.end) &&
-    (currentSource?.outro?.end ?? 0) > (currentSource?.outro?.start ?? 0) + 5
-  const outroStart = hasProviderOutro
-    ? Math.max(introEnd + 15, currentSource!.outro!.start)
-    : Math.max(introEnd + 30, total - 95)
-  const outroEnd = hasProviderOutro
-    ? Math.min(total - 2, currentSource!.outro!.end)
-    : Math.max(outroStart + 10, total - 5)
+  const providerOutro =
+    currentSource?.outro &&
+    Number.isFinite(currentSource.outro.end) &&
+    currentSource.outro.end > (currentSource.outro.start ?? 0) + 5
+      ? {
+          start: Math.max(introEnd, currentSource.outro.start),
+          end: Math.min(total > 5 ? total - 2 : currentSource.outro.end, currentSource.outro.end),
+        }
+      : null
+  const activeOutro = providerOutro ?? aniSkip.outro
+  const hasOutro = Boolean(activeOutro && activeOutro.end > activeOutro.start + 5)
+  const outroStart = hasOutro ? activeOutro!.start : 0
+  const outroEnd = hasOutro ? activeOutro!.end : 0
+
+  // Fetch accurate crowd-sourced skip timings (AniSkip) per anime & episode
+  useEffect(() => {
+    const controller = new AbortController()
+    setAniSkip({ intro: null, outro: null })
+    const initialLen = durationMin && durationMin > 0 ? Math.round(durationMin * 60) : 0
+    aniSkipQueriedLenRef.current = initialLen
+
+    const qs = new URLSearchParams({
+      episode: String(episode),
+    })
+    if (malId) qs.set('malId', String(malId))
+    if (initialLen > 0) qs.set('episodeLength', String(initialLen))
+
+    fetch(`/api/anime/${animeId}/skip-times?${qs.toString()}`, { signal: controller.signal })
+      .then((r) =>
+        r.ok
+          ? (r.json() as Promise<{ intro?: { start: number; end: number } | null; outro?: { start: number; end: number } | null }>)
+          : null
+      )
+      .then((data) => {
+        if (!data || controller.signal.aborted) return
+        setAniSkip({
+          intro: data.intro ?? null,
+          outro: data.outro ?? null,
+        })
+      })
+      .catch(() => {})
+
+    return () => controller.abort()
+  }, [animeId, malId, episode, durationMin])
+
+  // Re-query AniSkip with exact video duration if loadedMetadata duration differs significantly
+  useEffect(() => {
+    if (!Number.isFinite(durationSec) || durationSec < 60) return
+    const rounded = Math.round(durationSec)
+    if (Math.abs(rounded - aniSkipQueriedLenRef.current) < 15) return
+    aniSkipQueriedLenRef.current = rounded
+    const controller = new AbortController()
+    const qs = new URLSearchParams({
+      episode: String(episode),
+      episodeLength: String(rounded),
+    })
+    if (malId) qs.set('malId', String(malId))
+
+    fetch(`/api/anime/${animeId}/skip-times?${qs.toString()}`, { signal: controller.signal })
+      .then((r) =>
+        r.ok
+          ? (r.json() as Promise<{ intro?: { start: number; end: number } | null; outro?: { start: number; end: number } | null }>)
+          : null
+      )
+      .then((data) => {
+        if (!data || controller.signal.aborted) return
+        if (data.intro || data.outro) {
+          setAniSkip((prev) => ({
+            intro: data.intro ?? prev.intro,
+            outro: data.outro ?? prev.outro,
+          }))
+        }
+      })
+      .catch(() => {})
+
+    return () => controller.abort()
+  }, [animeId, malId, episode, durationSec])
 
   // Reset restoration flags when episode switches
   useEffect(() => {
@@ -334,22 +409,30 @@ export function PlayerShell({
 
       if (Hls.isSupported()) {
         const hls = new Hls({
-          maxBufferLength: 30,
-          maxMaxBufferLength: 120,
-          maxBufferSize: 120 * 1000 * 1000,
-          maxBufferHole: 1.0,
-          nudgeOffset: 0.2,
-          nudgeMaxRetry: 10,
+          maxBufferLength: 60,
+          maxMaxBufferLength: 180,
+          maxBufferSize: 150 * 1000 * 1000,
+          backBufferLength: 30,
+          maxBufferHole: 1.5,
+          nudgeOffset: 0.25,
+          nudgeMaxRetry: 12,
           enableWorker: true,
+          lowLatencyMode: false,
+          startFragPrefetch: true,
           startLevel: -1,
-          fragLoadingTimeOut: 15000,
-          fragLoadingMaxRetry: 5,
-          fragLoadingRetryDelay: 1500,
-          manifestLoadingTimeOut: 10000,
-          manifestLoadingMaxRetry: 3,
-          manifestLoadingRetryDelay: 1500,
-          levelLoadingTimeOut: 10000,
-          levelLoadingMaxRetry: 3,
+          abrBandWidthFactor: 0.75,
+          abrBandWidthUpFactor: 0.55,
+          abrEwmaDefaultEstimate: 2_500_000,
+          fragLoadingTimeOut: 30000,
+          fragLoadingMaxRetry: 6,
+          fragLoadingRetryDelay: 800,
+          fragLoadingMaxRetryTimeout: 16000,
+          manifestLoadingTimeOut: 15000,
+          manifestLoadingMaxRetry: 4,
+          manifestLoadingRetryDelay: 800,
+          levelLoadingTimeOut: 15000,
+          levelLoadingMaxRetry: 4,
+          levelLoadingRetryDelay: 800,
         })
 
         hlsRef.current = hls
@@ -359,6 +442,8 @@ export function PlayerShell({
 
         let fatalRecoveryAttempts = 0
         let fragParsingFatals = 0
+        let consecutiveFragErrors = 0
+        let stallRecoveryCount = 0
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           const levels = hls.levels
@@ -376,9 +461,45 @@ export function PlayerShell({
           video.play().catch(() => {})
         })
 
+        hls.on(Hls.Events.FRAG_BUFFERED, () => {
+          consecutiveFragErrors = 0
+          stallRecoveryCount = 0
+          if (bufferingTimerRef.current) {
+            clearTimeout(bufferingTimerRef.current)
+            bufferingTimerRef.current = null
+          }
+        })
+
         hls.on(Hls.Events.ERROR, (_ev, data) => {
           if (data.details === 'bufferSeekOverHole') return
-          if (!data.fatal) return
+
+          if (!data.fatal) {
+            if (data.details === 'fragLoadError' || data.details === 'fragLoadTimeOut') {
+              consecutiveFragErrors += 1
+              if (consecutiveFragErrors >= 5) {
+                hls.destroy()
+                hlsRef.current = null
+                hlsActiveRef.current = false
+                failoverToNextSource()
+                return
+              }
+            } else if (data.details === 'bufferStalledError') {
+              stallRecoveryCount += 1
+              if (stallRecoveryCount >= 3 && video.buffered.length > 0) {
+                const ct = video.currentTime
+                for (let i = 0; i < video.buffered.length; i++) {
+                  const start = video.buffered.start(i)
+                  const end = video.buffered.end(i)
+                  if (start > ct && start - ct < 2.5 && end > start) {
+                    video.currentTime = start + 0.05
+                    break
+                  }
+                }
+                hls.startLoad()
+              }
+            }
+            return
+          }
 
           fatalRecoveryAttempts += 1
           if (data.details === 'fragParsingError') fragParsingFatals += 1
@@ -441,6 +562,10 @@ export function PlayerShell({
       if (retryTimerRef.current) {
         clearTimeout(retryTimerRef.current)
         retryTimerRef.current = null
+      }
+      if (bufferingTimerRef.current) {
+        clearTimeout(bufferingTimerRef.current)
+        bufferingTimerRef.current = null
       }
       if (hlsRef.current) {
         hlsRef.current.destroy()
@@ -731,16 +856,17 @@ export function PlayerShell({
     skipIntroEnabled &&
     !isEmbed &&
     stage.status === 'ready' &&
-    introEnd > introStart + 5 &&
+    hasIntro &&
     currentTime >= introStart &&
-    currentTime <= introEnd
+    currentTime < introEnd - 1
   const showSkipOutro =
     skipIntroEnabled &&
     !isEmbed &&
     stage.status === 'ready' &&
+    hasOutro &&
     total > 60 &&
     currentTime >= outroStart &&
-    currentTime < total - 10
+    currentTime < Math.min(outroEnd, total - 5)
   const pct = total > 0 ? Math.min(100, (currentTime / total) * 100) : 0
   const currentQualityLabel = qualityOptions.find((q) => q.level === selectedLevel)?.label ?? 'Auto'
 
@@ -811,12 +937,23 @@ export function PlayerShell({
                 setStage({ status: 'ready', label: 'Ready' })
               }}
               onCanPlay={() => {
+                if (bufferingTimerRef.current) {
+                  clearTimeout(bufferingTimerRef.current)
+                  bufferingTimerRef.current = null
+                }
                 setStage((s) => (s.status === 'failed' ? s : { status: 'ready', label: 'Ready' }))
               }}
               onWaiting={() => {
-                setStage((s) => (s.status === 'ready' ? { status: 'buffering', label: 'Buffering...' } : s))
+                if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current)
+                bufferingTimerRef.current = setTimeout(() => {
+                  setStage((s) => (s.status === 'ready' ? { status: 'buffering', label: 'Buffering...' } : s))
+                }, 350)
               }}
               onPlaying={() => {
+                if (bufferingTimerRef.current) {
+                  clearTimeout(bufferingTimerRef.current)
+                  bufferingTimerRef.current = null
+                }
                 setPlaying(true)
                 setStage({ status: 'ready', label: 'Ready' })
               }}
@@ -959,8 +1096,10 @@ export function PlayerShell({
               onPointerUp={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation()
-                const target = showSkipIntro ? introEnd + 1 : outroEnd
-                seekTo(target)
+                const skipTarget = showSkipIntro
+                  ? Math.min(total > 1 ? total - 1 : introEnd, introEnd)
+                  : Math.min(total > 1 ? total - 1 : outroEnd, outroEnd)
+                seekTo(skipTarget)
                 setGestureHud(showSkipIntro ? 'Skipped intro' : 'Skipped outro')
                 setTimeout(() => setGestureHud(null), 900)
               }}
@@ -1020,16 +1159,20 @@ export function PlayerShell({
               <div className={cn('relative flex h-5 items-center', hideChrome ? 'pointer-events-none' : 'pointer-events-auto')}>
                 <div className="relative h-1.5 w-full rounded-full bg-[#ECE8DF]/20">
                   <span className="absolute inset-y-0 left-0 rounded-full bg-blueline" style={{ width: `${pct}%` }} />
-                  <span
-                    className="absolute -top-1 h-3.5 w-px bg-[#ECE8DF]/75"
-                    style={{ left: `${(introEnd / total) * 100}%` }}
-                    title="Intro ends"
-                  />
-                  <span
-                    className="absolute -top-1 h-3.5 w-px bg-[#ECE8DF]/75"
-                    style={{ left: `${(outroStart / total) * 100}%` }}
-                    title="Outro starts"
-                  />
+                  {hasIntro && total > 0 ? (
+                    <span
+                      className="absolute -top-1 h-3.5 w-px bg-[#ECE8DF]/75"
+                      style={{ left: `${Math.min(100, (introEnd / total) * 100)}%` }}
+                      title="Intro ends"
+                    />
+                  ) : null}
+                  {hasOutro && total > 0 ? (
+                    <span
+                      className="absolute -top-1 h-3.5 w-px bg-[#ECE8DF]/75"
+                      style={{ left: `${Math.min(100, (outroStart / total) * 100)}%` }}
+                      title="Outro starts"
+                    />
+                  ) : null}
                 </div>
                 <input
                   type="range"

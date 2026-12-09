@@ -7,7 +7,8 @@ import { Check, Download, KeyRound, LogOut, Moon, Sun, Terminal } from 'lucide-r
 import { PageTransition } from '@/components/shell/page-transition'
 import { PegHoles } from '@/components/cel/motifs'
 import { getInstallPrompt, subscribeInstallPrompt, triggerPwaInstall } from '@/components/shell/theme-sync'
-import { AVATARS, getAvatar } from '@/lib/avatars'
+import { AVATARS, findAvatarIdByUrl, getAvatar, resolveAvatar } from '@/lib/avatars'
+import { AvatarBadge } from '@/components/ui/avatar-badge'
 import { isFirebaseConfigured } from '@/lib/firebase'
 import { updatePasswordFirebase } from '@/lib/firebase-auth'
 import { useUserState, userActions } from '@/lib/user-store'
@@ -42,7 +43,8 @@ export default function ProfilePage() {
     () => false,
   )
 
-  const activeAvatar = getAvatar(state.user.avatarId)
+  const activeAvatar = resolveAvatar(state.user.photoUrl || state.user.avatarId, state.user.name)
+  const selectedPresetId = findAvatarIdByUrl(state.user.photoUrl) ?? getAvatar(state.user.avatarId).id
 
   const saveName = (e: React.FormEvent) => {
     e.preventDefault()
@@ -52,8 +54,9 @@ export default function ProfilePage() {
   }
 
   const pickAvatar = (id: number) => {
-    userActions.updateUser({ avatarId: id })
-    setStampId(id)
+    const preset = getAvatar(id)
+    userActions.updateUser({ avatarId: preset.id, photoUrl: preset.url })
+    setStampId(preset.id)
   }
 
   const handleInstall = async () => {
@@ -68,15 +71,16 @@ export default function ProfilePage() {
       <div className="mx-auto flex max-w-5xl flex-col gap-10 px-4 pt-24 md:px-8 lg:pt-28">
         <header className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4">
-            <div
-              className="flex size-16 items-center justify-center rounded-xl border border-rule text-3xl font-bold text-paper"
-              style={{ backgroundColor: `${activeAvatar.tint}22`, borderColor: `${activeAvatar.tint}66` }}
-              lang="ja"
-            >
-              {activeAvatar.kanji}
-            </div>
+            <AvatarBadge
+              avatar={activeAvatar.url}
+              seed={state.user.name}
+              alt={activeAvatar.name}
+              className="size-16 rounded-xl border-rule"
+            />
             <div>
-              <p className="font-condensed text-sm uppercase tracking-wide text-graphite">{activeAvatar.label}</p>
+              <p className="font-condensed text-sm uppercase tracking-wide text-graphite">
+                {`${activeAvatar.name} · ${activeAvatar.series}`}
+              </p>
               <h1 className="font-expanded text-2xl font-extrabold md:text-4xl">{state.user.name}</h1>
               <p className="text-sm text-graphite">
                 {state.signedIn ? state.user.email || 'Local studio session' : 'Guest desk · local sync active'}
@@ -303,31 +307,49 @@ export default function ProfilePage() {
           </form>
         </section>
 
-        {/* 54-avatar cel grid */}
+        {/* Curated popular anime character avatar picker */}
         <section className="flex flex-col gap-4">
-          <div className="flex items-baseline justify-between">
-            <h2 className="font-condensed text-sm uppercase tracking-wide text-graphite">{`Avatar cels (${AVATARS.length})`}</h2>
-            <span className="font-condensed text-sm text-graphite tabular">{activeAvatar.frame}</span>
+          <div className="flex items-baseline justify-between gap-4">
+            <div>
+              <h2 className="font-condensed text-sm uppercase tracking-wide text-graphite">
+                {`Character avatars (${AVATARS.length})`}
+              </h2>
+              <p className="text-sm text-graphite">
+                Pick a popular anime character for your profile and comments.
+              </p>
+            </div>
+            <span className="font-condensed text-sm text-paper">{activeAvatar.name}</span>
           </div>
-          <div className="grid grid-cols-6 gap-2.5 sm:grid-cols-9 md:grid-cols-12">
+          <div className="grid grid-cols-3 gap-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8">
             {AVATARS.map((av) => {
-              const selected = av.id === state.user.avatarId
+              const selected = av.id === selectedPresetId && activeAvatar.url === av.url
               return (
                 <button
                   key={av.id}
                   type="button"
                   onClick={() => pickAvatar(av.id)}
-                  aria-label={av.label}
+                  aria-label={`${av.name} (${av.series})`}
                   aria-pressed={selected}
                   className={cn(
-                    'press relative flex aspect-square items-center justify-center rounded-lg border bg-ink-1 text-xl font-bold text-paper transition-colors',
+                    'press group relative flex flex-col overflow-hidden rounded-lg border bg-ink-1 text-left transition-all',
                     selected ? 'border-blueline ring-2 ring-blueline' : 'border-rule hover:border-graphite',
                   )}
-                  style={{ backgroundColor: `${av.tint}18` }}
                 >
-                  <span lang="ja">{av.kanji}</span>
+                  <div className="relative aspect-square w-full overflow-hidden bg-ink-0">
+                    <img
+                      src={av.url}
+                      alt={av.name}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      className="size-full object-cover object-top transition-transform duration-200 group-hover:scale-105"
+                    />
+                  </div>
+                  <div className="flex flex-col px-2 py-1.5">
+                    <span className="truncate text-xs font-medium text-paper">{av.name}</span>
+                    <span className="truncate text-[11px] text-graphite">{av.series}</span>
+                  </div>
                   {selected ? (
-                    <span className="absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full bg-blueline text-[var(--on-blueline)]">
+                    <span className="absolute right-1.5 top-1.5 flex size-5 items-center justify-center rounded-full bg-blueline text-[var(--on-blueline)] shadow">
                       <Check className="size-3" aria-hidden />
                     </span>
                   ) : null}
@@ -336,9 +358,9 @@ export default function ProfilePage() {
                       <motion.span
                         key={`stamp-${av.id}`}
                         aria-hidden
-                        initial={{ opacity: 0.75, scale: 0.9, y: 0 }}
-                        animate={{ opacity: 0, scale: 1.45, y: -12 }}
-                        transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+                        initial={{ opacity: 0.75, scale: 0.94 }}
+                        animate={{ opacity: 0, scale: 1.12 }}
+                        transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
                         className="pointer-events-none absolute inset-0 rounded-lg border-2 border-blueline"
                       />
                     ) : null}

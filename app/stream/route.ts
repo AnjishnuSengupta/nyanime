@@ -2,10 +2,13 @@ import { NextRequest, NextResponse } from 'next/server'
 import type { IncomingMessage } from 'node:http'
 import {
   DEAD_HOST_TTL_MS,
-  bufferNodeStream,
+  IS_WORKERD,
+  type ProxyResponse,
   deadHosts,
+  discardProxyResponse,
   getRefererForHost,
   proxyRequest,
+  readProxyBuffer,
 } from '@/lib/streaming/net'
 import { UnsafeUrlError, assertSafeExternalUrl, sanitizeProxyHeaders } from '@/lib/streaming/ssrf-guard'
 
@@ -49,6 +52,45 @@ function peekFirstChunk(stream: IncomingMessage): Promise<{ first: Buffer | null
   })
 }
 
+async function peekDisguisedHtmlWebBody(
+  body: ReadableStream<Uint8Array>
+): Promise<{ webStream: ReadableStream<Uint8Array>; isValidTs: boolean }> {
+  const reader = body.getReader()
+  const { done, value } = await reader.read()
+  if (done || !value || value.byteLength === 0) {
+    reader.releaseLock()
+    return {
+      webStream: new ReadableStream({ start(c) { c.close() } }),
+      isValidTs: false,
+    }
+  }
+  const isTs = value[0] === 0x47
+  const isPngWrapped =
+    value.byteLength >= 4 && value[0] === 0x89 && value[1] === 0x50 && value[2] === 0x4e && value[3] === 0x47
+
+  let sentFirst = false
+  const webStream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (!sentFirst) {
+        sentFirst = true
+        controller.enqueue(value)
+        return
+      }
+      const next = await reader.read()
+      if (next.done) {
+        controller.close()
+        reader.releaseLock()
+      } else if (next.value) {
+        controller.enqueue(next.value)
+      }
+    },
+    cancel() {
+      void reader.cancel().catch(() => {})
+    },
+  })
+  return { webStream, isValidTs: isTs || isPngWrapped }
+}
+
 function nodeStreamToWebStream(
   nodeStream: IncomingMessage,
   firstChunk: Buffer | null,
@@ -70,6 +112,9 @@ function nodeStreamToWebStream(
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
         try {
           controller.enqueue(new Uint8Array(buf))
+          if ((controller.desiredSize ?? 1) <= 0) {
+            nodeStream.pause()
+          }
         } catch {
           nodeStream.destroy()
         }
@@ -92,6 +137,9 @@ function nodeStreamToWebStream(
       })
       nodeStream.resume()
     },
+    pull() {
+      nodeStream.resume()
+    },
     cancel() {
       abortSignal.removeEventListener('abort', onAbort)
       nodeStream.destroy()
@@ -102,16 +150,38 @@ function nodeStreamToWebStream(
 function inferDirectMediaType(upstreamContentType: string | null, pathnameValue: string): string | null {
   const ct = String(upstreamContentType || '').toLowerCase()
   const lowerPath = String(pathnameValue || '').toLowerCase()
-  const isUnknownBinary = !ct || ct.includes('application/octet-stream')
-  const looksLikeDirectVideoPath = /\/media\d*\/videos\//.test(lowerPath) || /\/videos\//.test(lowerPath)
+  const isDisguisedSegmentCt =
+    !ct ||
+    ct.includes('application/octet-stream') ||
+    ct.includes('text/vnd.trolltech.linguist') ||
+    ct.includes('text/plain') ||
+    ct.includes('text/html')
 
-  if (!isUnknownBinary) return upstreamContentType
-  if (lowerPath.endsWith('.vtt')) return 'text/vtt'
-  if (lowerPath.endsWith('.srt')) return 'text/plain'
-  if (lowerPath.endsWith('.webm')) return 'video/webm'
-  if (lowerPath.endsWith('.m4v') || lowerPath.endsWith('.mp4')) return 'video/mp4'
-  if (looksLikeDirectVideoPath) return 'video/mp4'
-  return upstreamContentType
+  if (lowerPath.endsWith('.vtt')) return 'text/vtt; charset=utf-8'
+  if (lowerPath.endsWith('.srt')) return 'text/plain; charset=utf-8'
+  if (lowerPath.endsWith('.key')) return 'application/octet-stream'
+  if (lowerPath.endsWith('.m4s')) return 'video/iso.segment'
+  if (lowerPath.endsWith('.aac')) return 'audio/aac'
+  if (lowerPath.endsWith('.ts')) return 'video/mp2t'
+  if (lowerPath.endsWith('.webm')) return isDisguisedSegmentCt ? 'video/webm' : upstreamContentType
+  if (lowerPath.endsWith('.m4v') || lowerPath.endsWith('.mp4')) {
+    return isDisguisedSegmentCt ? 'video/mp4' : upstreamContentType
+  }
+
+  if (!isDisguisedSegmentCt) return upstreamContentType
+  if (/\/media\d*\/videos\//.test(lowerPath) || /\/videos\//.test(lowerPath)) return 'video/mp4'
+  if (
+    lowerPath.endsWith('.jpg') ||
+    lowerPath.endsWith('.jpeg') ||
+    lowerPath.endsWith('.png') ||
+    lowerPath.endsWith('.webp') ||
+    lowerPath.endsWith('.js') ||
+    lowerPath.endsWith('.css') ||
+    lowerPath.endsWith('.html')
+  ) {
+    return 'video/mp2t'
+  }
+  return 'application/octet-stream'
 }
 
 export async function OPTIONS() {
@@ -183,12 +253,21 @@ export async function GET(req: NextRequest) {
     pathname.endsWith('.ts') ||
     pathname.endsWith('.jpg') ||
     pathname.endsWith('.jpeg') ||
+    pathname.endsWith('.png') ||
+    pathname.endsWith('.webp') ||
+    pathname.endsWith('.js') ||
     pathname.endsWith('.mp4') ||
     pathname.endsWith('.m4s') ||
+    pathname.endsWith('.aac') ||
     pathname.endsWith('.key') ||
     pathname.endsWith('.vtt') ||
     pathname.endsWith('.srt') ||
     pathname.endsWith('.html')
+
+  const proxyOpts = {
+    rawWebBody: IS_WORKERD,
+    cacheTtlSeconds: !isM3U8File && isVideoSegment ? 3600 : 0,
+  }
 
   const refererCandidates = [
     'https://megacloud.blog/',
@@ -212,34 +291,38 @@ export async function GET(req: NextRequest) {
       const relayTarget = `https://backend.nyanime.qzz.io/stream?url=${encodeURIComponent(target.toString())}&h=${encodeURIComponent(relayHeadersB64)}`
       const relayReqHeaders: Record<string, string> = {
         'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
       }
       if (range) relayReqHeaders['Range'] = range
-      const relayRes = await proxyRequest(relayTarget, relayReqHeaders)
+      const relayRes = await proxyRequest(relayTarget, relayReqHeaders, 10, proxyOpts)
       if (relayRes.ok) return relayRes
-      relayRes.stream.resume()
+      discardProxyResponse(relayRes)
     } catch {}
     return null
   }
 
   try {
-    let response = await proxyRequest(target.toString(), upstreamHeaders)
+    let response: ProxyResponse = await proxyRequest(target.toString(), upstreamHeaders, 10, proxyOpts)
     const needsRetry =
       !response.ok || (response.contentType.toLowerCase().includes('text/html') && !pathname.endsWith('.html'))
 
     if (needsRetry) {
-      const initialStatus = response.status
-      response.stream.resume()
+      discardProxyResponse(response)
 
       const maxRefRetries = isM3U8File ? 3 : 2
       for (let ri = 0; ri < Math.min(refererCandidates.length, maxRefRetries); ri++) {
-        if (ri > 0) await new Promise((r) => setTimeout(r, 300))
         const ref = refererCandidates[ri]
+        if (ref === referer) continue
         try {
-          const retryResp = await proxyRequest(target.toString(), { ...upstreamHeaders, Referer: ref })
+          const retryResp = await proxyRequest(
+            target.toString(),
+            { ...upstreamHeaders, Referer: ref },
+            10,
+            proxyOpts
+          )
           if (retryResp.ok) {
             if (isM3U8File) {
-              const buf = await bufferNodeStream(retryResp.stream)
+              const buf = await readProxyBuffer(retryResp)
               const trimmed = buf.toString('utf-8').replace(/^\uFEFF/, '').trim()
               if (trimmed.startsWith('#EXTM3U')) {
                 response = retryResp
@@ -252,58 +335,19 @@ export async function GET(req: NextRequest) {
               workingReferer = ref
               break
             } else {
-              retryResp.stream.resume()
+              discardProxyResponse(retryResp)
             }
           } else {
-            retryResp.stream.resume()
+            discardProxyResponse(retryResp)
           }
         } catch {
           // Ignore individual retry errors
         }
       }
-
-      const isRateLimited = initialStatus === 400 || initialStatus === 403 || initialStatus === 429
-      if (!response.ok && isM3U8File && isRateLimited) {
-        await new Promise((r) => setTimeout(r, 2000))
-        try {
-          const delayedResp = await proxyRequest(target.toString(), {
-            ...upstreamHeaders,
-            'User-Agent':
-              'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15',
-            Referer: 'https://megacloud.blog/',
-          })
-          if (delayedResp.ok) {
-            const buf = await bufferNodeStream(delayedResp.stream)
-            if (buf.toString('utf-8').replace(/^\uFEFF/, '').trim().startsWith('#EXTM3U')) {
-              response = delayedResp
-              cachedM3U8Buf = buf
-              workingReferer = 'https://megacloud.blog/'
-            }
-          } else {
-            delayedResp.stream.resume()
-          }
-        } catch {
-          // Ignore
-        }
-      }
-
-      if (!response.ok && isVideoSegment && isRateLimited) {
-        await new Promise((r) => setTimeout(r, 1000))
-        try {
-          const segResp = await proxyRequest(target.toString(), upstreamHeaders)
-          if (segResp.ok && !segResp.contentType.toLowerCase().includes('text/html')) {
-            response = segResp
-          } else {
-            segResp.stream.resume()
-          }
-        } catch {
-          // Ignore
-        }
-      }
     }
 
     if (!response.ok) {
-      response.stream.resume()
+      discardProxyResponse(response)
       const relayRes = await tryRelayFallback()
       if (relayRes) {
         response = relayRes
@@ -324,6 +368,7 @@ export async function GET(req: NextRequest) {
 
     let contentType = response.contentType || ''
     let preReadChunk: Buffer | null = null
+    let preReadWebStream: ReadableStream<Uint8Array> | null = null
 
     if (
       contentType.toLowerCase().includes('text/html') ||
@@ -332,23 +377,35 @@ export async function GET(req: NextRequest) {
       let isDisguisedTs = false
       if (pathname.endsWith('.html')) {
         try {
-          const peeked = await peekFirstChunk(response.stream)
-          preReadChunk = peeked.first
-          isDisguisedTs = peeked.isValidTs
+          if (response.webBody) {
+            const peeked = await peekDisguisedHtmlWebBody(response.webBody)
+            preReadWebStream = peeked.webStream
+            isDisguisedTs = peeked.isValidTs
+          } else {
+            const peeked = await peekFirstChunk(response.stream)
+            preReadChunk = peeked.first
+            isDisguisedTs = peeked.isValidTs
+          }
         } catch {
           isDisguisedTs = false
         }
       }
       if (!isDisguisedTs) {
-        response.stream.resume()
+        if (preReadWebStream) {
+          void preReadWebStream.cancel().catch(() => {})
+          preReadWebStream = null
+        } else {
+          discardProxyResponse(response)
+        }
         const relayRes = await tryRelayFallback()
         const relayCt = (relayRes?.contentType || '').toLowerCase()
         if (relayRes && !relayCt.includes('text/html') && !relayCt.includes('application/xhtml+xml')) {
           response = relayRes
           contentType = relayRes.contentType || ''
           preReadChunk = null
+          preReadWebStream = null
         } else {
-          if (relayRes) relayRes.stream.resume()
+          discardProxyResponse(relayRes)
           return NextResponse.json(
             { error: 'Upstream returned HTML instead of media' },
             { status: 502, headers: CORS_HEADERS }
@@ -363,27 +420,8 @@ export async function GET(req: NextRequest) {
       isM3U8File
 
     if (!isM3U8) {
-      if (pathname.endsWith('.ts') && !preReadChunk) {
-        try {
-          const peeked = await peekFirstChunk(response.stream)
-          preReadChunk = peeked.first
-          if (!peeked.isValidTs) {
-            response.stream.destroy()
-            return NextResponse.json(
-              { error: 'Invalid MPEG-TS sync byte' },
-              { status: 502, headers: CORS_HEADERS }
-            )
-          }
-        } catch {
-          return NextResponse.json(
-            { error: 'Error reading segment data' },
-            { status: 502, headers: CORS_HEADERS }
-          )
-        }
-      }
-
       if (target.pathname.toLowerCase().endsWith('.srt')) {
-        const srtBuffer = await bufferNodeStream(response.stream)
+        const srtBuffer = await readProxyBuffer(response)
         const rawText = preReadChunk
           ? Buffer.concat([preReadChunk, srtBuffer]).toString('utf-8')
           : srtBuffer.toString('utf-8')
@@ -393,7 +431,7 @@ export async function GET(req: NextRequest) {
           headers: {
             ...CORS_HEADERS,
             'Content-Type': 'text/vtt; charset=utf-8',
-            'Cache-Control': 'public, max-age=3600',
+            'Cache-Control': 'public, max-age=3600, s-maxage=3600',
           },
         })
       }
@@ -403,15 +441,21 @@ export async function GET(req: NextRequest) {
         const val = response.getHeader(h)
         if (val) outHeaders.set(h, val)
       }
+      if (!outHeaders.has('Accept-Ranges')) {
+        outHeaders.set('Accept-Ranges', 'bytes')
+      }
       const normalizedCt = inferDirectMediaType(response.getHeader('content-type'), target.pathname)
       if (normalizedCt) outHeaders.set('Content-Type', normalizedCt)
-      outHeaders.set('Cache-Control', 'public, max-age=3600')
+      outHeaders.set('Cache-Control', 'public, max-age=3600, s-maxage=3600')
 
-      const webStream = nodeStreamToWebStream(response.stream, preReadChunk, req.signal)
+      const webStream =
+        preReadWebStream ??
+        response.webBody ??
+        nodeStreamToWebStream(response.stream, preReadChunk, req.signal)
       return new NextResponse(webStream, { status: response.status, headers: outHeaders })
     }
 
-    const buf = cachedM3U8Buf || (await bufferNodeStream(response.stream))
+    const buf = cachedM3U8Buf || (await readProxyBuffer(response))
     const textStr = buf.toString('utf-8')
     const trimmedM3U8 = textStr.replace(/^\uFEFF/, '').trim()
 

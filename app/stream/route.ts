@@ -175,6 +175,9 @@ function inferDirectMediaType(upstreamContentType: string | null, pathnameValue:
     lowerPath.endsWith('.jpeg') ||
     lowerPath.endsWith('.png') ||
     lowerPath.endsWith('.webp') ||
+    lowerPath.endsWith('.ico') ||
+    lowerPath.endsWith('.gif') ||
+    lowerPath.endsWith('.svg') ||
     lowerPath.endsWith('.js') ||
     lowerPath.endsWith('.css') ||
     lowerPath.endsWith('.html')

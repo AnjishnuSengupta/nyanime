@@ -33,7 +33,7 @@ import {
   toProxiedStreamUrl,
   type ClientStreamSource,
 } from '@/lib/streaming/client'
-import { useUserState, userActions } from '@/lib/user-store'
+import { getUserSnapshot, useUserState, userActions } from '@/lib/user-store'
 import { cn } from '@/lib/utils'
 
 const SPEEDS = [0.5, 1, 1.25, 1.5, 2] as const
@@ -95,8 +95,6 @@ export function PlayerShell({
 }) {
   const router = useRouter()
   const userState = useUserState()
-  const saved = userState.progress[animeId]
-  const initialTime = saved && saved.episode === episode ? saved.currentTime : 0
   const fallbackTotal = (durationMin ?? 24) * 60
 
   const frameRef = useRef<HTMLDivElement>(null)
@@ -105,6 +103,7 @@ export function PlayerShell({
   const hlsActiveRef = useRef(false)
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const bufferingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const resumeTimeRef = useRef(0)
   const restoredProgressRef = useRef(false)
 
   const [sources, setSources] = useState<ClientStreamSource[]>([])
@@ -113,7 +112,7 @@ export function PlayerShell({
 
   const [playing, setPlaying] = useState(false)
   const [durationSec, setDurationSec] = useState(fallbackTotal)
-  const [currentTime, setCurrentTime] = useState(initialTime)
+  const [currentTime, setCurrentTime] = useState(0)
   const [volume, setVolume] = useState(0.85)
   const [muted, setMuted] = useState(false)
   const [brightness, setBrightness] = useState(1)
@@ -253,17 +252,20 @@ export function PlayerShell({
     return () => controller.abort()
   }, [animeId, malId, episode, durationSec])
 
-  // Reset restoration flags when episode switches
+  // Reset restoration flags only when anime or episode switches (never on saveWatchProgress ticks)
   useEffect(() => {
+    const entry = getUserSnapshot().progress[animeId]
+    const savedAt = entry && entry.episode === episode ? entry.currentTime : 0
+    resumeTimeRef.current = savedAt
     restoredProgressRef.current = false
     completedSent.current = false
-    lastSavedTickRef.current = 0
-    setCurrentTime(initialTime)
+    lastSavedTickRef.current = savedAt
+    setCurrentTime(savedAt)
     setDurationSec(fallbackTotal)
     setNextCancelled(false)
     setNextCountdown(null)
     setPlaying(false)
-  }, [animeId, episode, fallbackTotal, initialTime])
+  }, [animeId, episode, fallbackTotal])
 
   // Orchestrate playback sources with AbortController on rapid episode/audio switching
   useEffect(() => {
@@ -329,13 +331,22 @@ export function PlayerShell({
     }
   }, [animeId, malId, title, titleEn, titleRo, episode, totalEpisodes, audio, isMovie, resolveAttempt])
 
+  const switchSourceIndex = useCallback((nextIdx: number) => {
+    const liveTime = videoRef.current?.currentTime
+    if (typeof liveTime === 'number' && Number.isFinite(liveTime) && liveTime > 2) {
+      resumeTimeRef.current = liveTime
+      restoredProgressRef.current = false
+    }
+    setSourceIndex(nextIdx)
+  }, [])
+
   const failoverToNextSource = useCallback(() => {
     if (sourceIndex + 1 < sources.length) {
-      setSourceIndex((idx) => idx + 1)
+      switchSourceIndex(sourceIndex + 1)
     } else {
       setStage({ status: 'failed', label: 'All servers exhausted. Retry or switch Sub/Dub.' })
     }
-  }, [sourceIndex, sources.length])
+  }, [sourceIndex, sources.length, switchSourceIndex])
 
   const rawStreamUrl = currentSource?.directUrl || currentSource?.url || ''
   const proxiedSourceUrl = useMemo(() => {
@@ -454,9 +465,9 @@ export function PlayerShell({
             .reverse()
           setQualityOptions([{ label: 'Auto', level: -1 }, ...levels])
           setStage({ status: 'ready', label: 'Ready' })
-          if (!restoredProgressRef.current && initialTime > 2) {
+          if (!restoredProgressRef.current && resumeTimeRef.current > 2) {
             restoredProgressRef.current = true
-            video.currentTime = initialTime
+            video.currentTime = resumeTimeRef.current
           }
           video.play().catch(() => {})
         })
@@ -573,7 +584,7 @@ export function PlayerShell({
       }
       video.removeAttribute('src')
     }
-  }, [currentSource, isEmbed, isTorrent, proxiedSourceUrl, rawStreamUrl, initialTime, failoverToNextSource])
+  }, [currentSource, isEmbed, isTorrent, proxiedSourceUrl, rawStreamUrl, failoverToNextSource])
 
   // Sync audio, playback rate, and textTrack modes to the <video> element
   useEffect(() => {
@@ -582,7 +593,7 @@ export function PlayerShell({
     video.volume = volume
     video.muted = muted
     video.playbackRate = boost2x ? 2 : speed
-  }, [volume, muted, speed, boost2x])
+  }, [volume, muted, speed, boost2x, currentSource?.id])
 
   const syncTextTracks = useCallback(() => {
     const video = videoRef.current
@@ -921,6 +932,7 @@ export function PlayerShell({
             />
           ) : (
             <video
+              key={currentSource?.id || 'player'}
               ref={videoRef}
               playsInline
               crossOrigin="anonymous"
@@ -930,9 +942,9 @@ export function PlayerShell({
                 if (Number.isFinite(vid.duration) && vid.duration > 0) {
                   setDurationSec(vid.duration)
                 }
-                if (!restoredProgressRef.current && initialTime > 2) {
+                if (!restoredProgressRef.current && resumeTimeRef.current > 2) {
                   restoredProgressRef.current = true
-                  vid.currentTime = initialTime
+                  vid.currentTime = resumeTimeRef.current
                 }
                 setStage({ status: 'ready', label: 'Ready' })
               }}
@@ -1010,7 +1022,7 @@ export function PlayerShell({
             >
               {availableTracks.map((track) => (
                 <track
-                  key={track.src}
+                  key={`${currentSource?.id || 'src'}:${track.src}`}
                   kind="subtitles"
                   label={track.lang}
                   srcLang={track.lang.slice(0, 2).toLowerCase()}
@@ -1353,7 +1365,7 @@ export function PlayerShell({
                     role="radio"
                     aria-checked={active}
                     disabled={sources.length === 0}
-                    onClick={() => setSourceIndex(idx)}
+                    onClick={() => switchSourceIndex(idx)}
                     className={cn(
                       'press flex h-9 items-center gap-2 rounded-sm px-3 text-sm disabled:opacity-60',
                       active ? 'bg-ink-0 text-paper' : 'text-graphite hover:text-paper'
@@ -1386,7 +1398,7 @@ export function PlayerShell({
                   type="button"
                   role="radio"
                   aria-checked={active}
-                  onClick={() => setSourceIndex(idx)}
+                  onClick={() => switchSourceIndex(idx)}
                   className={cn(
                     'press flex h-9 items-center gap-2 rounded-md border px-3 text-sm',
                     active

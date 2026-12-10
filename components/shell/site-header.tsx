@@ -11,6 +11,7 @@ import { useNow } from '@/hooks/use-client-env'
 import { getAvatar } from '@/lib/avatars'
 import { AvatarBadge } from '@/components/ui/avatar-badge'
 import { NyAnimeMark } from '@/components/cel/nyanime-mark'
+import { GitHubStarButton } from './github-star-button'
 import { RandomRiffleButton } from './random-riffle'
 
 const NAV = [
@@ -73,7 +74,7 @@ export function SiteHeader() {
         scrolled ? 'border-b border-rule bg-ink-0' : 'border-b border-transparent bg-transparent',
       )}
     >
-      <div className="mx-auto flex h-16 max-w-[1536px] items-center gap-4 px-4 md:gap-6 md:px-8">
+      <div className="mx-auto flex h-16 max-w-[1536px] items-center gap-2 px-3 sm:gap-4 sm:px-4 md:gap-6 md:px-8">
         <Wordmark />
 
         <nav aria-label="Primary" className="hidden items-center gap-1 lg:flex">
@@ -106,23 +107,23 @@ export function SiteHeader() {
           <kbd className="ml-auto rounded border border-rule px-1.5 font-condensed text-sm tabular">Ctrl K</kbd>
         </button>
 
-        <div className="ml-auto flex items-center gap-1 lg:ml-0">
+        <div className="ml-auto flex items-center gap-0.5 sm:gap-1.5 lg:ml-0">
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
-            className="press flex size-11 items-center justify-center rounded-md text-paper lg:hidden"
+            className="press flex size-9 items-center justify-center rounded-md text-paper sm:size-11 lg:hidden"
             aria-label="Search"
           >
             <Search className="size-5" aria-hidden />
           </button>
 
-          <RandomRiffleButton />
+          <RandomRiffleButton className="size-9 sm:size-11" />
 
           <Link
             href="/notifications"
             aria-label={notifCount ? `Notifications, ${notifCount} airing soon` : 'Notifications'}
             className={cn(
-              'press relative flex size-11 items-center justify-center rounded-md transition-colors hover:text-paper',
+              'press relative flex size-9 items-center justify-center rounded-md transition-colors hover:text-paper sm:size-11',
               pathname.startsWith('/notifications') ? 'text-paper' : 'text-graphite',
             )}
           >
@@ -130,7 +131,7 @@ export function SiteHeader() {
             {notifCount > 0 ? (
               <span
                 className={cn(
-                  'absolute right-1.5 top-2 flex h-3.5 min-w-5 items-center justify-center rounded-full bg-blueline px-1 font-condensed text-xs font-bold leading-none text-[var(--on-blueline)] tabular',
+                  'absolute right-1 top-1.5 flex h-3.5 min-w-5 items-center justify-center rounded-full bg-blueline px-1 font-condensed text-xs font-bold leading-none text-[var(--on-blueline)] tabular sm:right-1.5 sm:top-2',
                   airingWithinHour && 'peg-live',
                 )}
               >
@@ -139,12 +140,14 @@ export function SiteHeader() {
             ) : null}
           </Link>
 
+          <GitHubStarButton className="ml-0.5 sm:ml-0 sm:mr-1" />
+
           <Link
             href={state.signedIn ? '/profile' : '/signin'}
             aria-label={state.signedIn ? `Profile: ${state.user.name}` : 'Sign in'}
             className={cn(
               'press hidden items-center justify-center rounded-md lg:flex',
-              state.signedIn ? 'size-11' : 'h-11 shrink-0 whitespace-nowrap',
+              state.signedIn ? 'size-11' : 'h-9 shrink-0 whitespace-nowrap',
             )}
           >
             {state.signedIn ? (
@@ -155,7 +158,7 @@ export function SiteHeader() {
                 className="size-8"
               />
             ) : (
-              <span className="whitespace-nowrap rounded-md border border-rule px-3 py-1.5 text-sm text-paper hover:border-blueline">
+              <span className="inline-flex h-9 items-center whitespace-nowrap rounded-md border border-rule bg-ink-1/80 px-3 text-sm text-paper transition-colors hover:border-blueline hover:bg-ink-1">
                 Sign in
               </span>
             )}

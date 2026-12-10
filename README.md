@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="public/og-image.png" alt="NyAnime Light Table Spotlight" width="100%" />
+<img src="public/og-image.png" alt="NyAnime Light Table Banner" width="100%" />
 
 <br/><br/>
 
@@ -12,33 +12,34 @@
 
 [![Live](https://img.shields.io/badge/Live-www.nyanime.qd.je-5B8CFF?style=flat-square&logo=cloudflare&logoColor=white)](https://www.nyanime.qd.je)
 [![Next.js](https://img.shields.io/badge/Next.js-16-0D1014?style=flat-square&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
-[![Cloudflare Workers](https://img.shields.io/badge/Edge-Cloudflare%20Workers-F38020?style=flat-square&logo=cloudflareworkers&logoColor=white)](https://workers.cloudflare.com/)
 [![License](https://img.shields.io/badge/License-MIT-ECE8DF?style=flat-square&labelColor=161B22)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/AnjishnuSengupta/nyanime?style=flat-square&color=5B8CFF&logo=github)](https://github.com/AnjishnuSengupta/nyanime/stargazers)
 
 <br/>
 
 **[Launch App →](https://www.nyanime.qd.je)** &nbsp;·&nbsp;
-**[Cloudflare Pages →](https://nyanime-v2.pages.dev)** &nbsp;·&nbsp;
+**[Mirror (qzz.io) →](https://nyanime.qzz.io)** &nbsp;·&nbsp;
 **[Architecture →](ARCHITECTURE.md)** &nbsp;·&nbsp;
 **[NY-CLI →](https://github.com/AnjishnuSengupta/ny-cli)** &nbsp;·&nbsp;
-**[Legacy v3 Archive →](https://old.nyanime.qd.je)**
+**[Legacy v3 →](https://old.nyanime.qd.je)**
 
 </div>
 
 <br/>
 
-NyAnime v4 (`main-v2`, default branch) is a ground-up rebuild on **Next.js 16 App Router**, **React 19**, and **`@opennextjs/cloudflare`**. Inspired by traditional cel-animation light tables, it replaces the legacy v3 Vite/Express SPA with tactile dark ink (`#0D1014`) and warm paper (`#F1EFE9`) surfaces, multi-provider HLS playback, crowd-sourced skip timings, Cloud Firestore discussions, and terminal watch sync.
+NyAnime v4 (`main-v2`, default branch) is rebuilt from the ground up on **Next.js 16 App Router**, **React 19**, and edge-native runtime infrastructure. Inspired by physical cel-animation light tables, it replaces the legacy v3 SPA with dark ink (`#0D1014`) and warm paper (`#F1EFE9`) surfaces, multi-provider HLS playback, crowd-sourced skip timings, Cloud Firestore community threads, and terminal watch sync.
 
 ---
 
-## Live Deployments
+## Live Walkthrough (Top-to-Bottom Home Showcase)
 
-| Release | Branch | URL | Infrastructure |
-|:--------|:-------|:----|:---------------|
-| **NyAnime v4 (Current)** | [`main-v2`](https://github.com/AnjishnuSengupta/nyanime/tree/main-v2) *(Default)* | **[www.nyanime.qd.je](https://www.nyanime.qd.je)** | Cloudflare Pages (`nyanime-v2.pages.dev`) → `NYANIME_WORKER` binding → OpenNext Worker |
-| **NyAnime v4 (Worker Mirror)** | `main-v2` | **[nyanime.qzz.io](https://nyanime.qzz.io)** | Cloudflare Worker Custom Domain |
-| **NyAnime v3 (Legacy Archive)** | [`main`](https://github.com/AnjishnuSengupta/nyanime/tree/main) | **[old.nyanime.qd.je](https://old.nyanime.qd.je)** | Legacy Cloudflare Pages + Render backend |
+<div align="center">
+
+<img src="public/screenshots/home-showcase.gif" alt="NyAnime v4 Top-to-Bottom Home Animation Walkthrough" width="100%" />
+
+<sub>Full top-to-bottom homepage flow: 3D Cel Stack Spotlight with pointer parallax, ScrollTrigger transitions, discovery rails, 3D Genre Cylinder, weekly airing schedule, and Light Table studio footer.</sub>
+
+</div>
 
 ---
 
@@ -49,7 +50,7 @@ NyAnime v4 (`main-v2`, default branch) is a ground-up rebuild on **Next.js 16 Ap
     <td width="50%" valign="top">
       <img src="public/screenshots/player.png" alt="NyAnime Theater HLS Player with AniSkip and Multi-Server Switching" width="100%" />
       <br/>
-      <sub><b>Theater HLS Player</b> — Multi-server failover (HLS + Anikoto + Torrent), AniSkip OP/ED markers, WebVTT subtitles, and Exposure Sheet episode drawer.</sub>
+      <sub><b>Theater HLS Player</b> — Multi-server failover (Direct HLS + Anikoto + Torrent), AniSkip OP/ED timings, non-overlapping Primary &amp; Secondary subtitles, and Exposure Sheet episode list.</sub>
     </td>
     <td width="50%" valign="top">
       <img src="public/screenshots/browse.png" alt="NyAnime Catalog Browse and Filter Page" width="100%" />
@@ -61,30 +62,40 @@ NyAnime v4 (`main-v2`, default branch) is a ground-up rebuild on **Next.js 16 Ap
     <td colspan="2" valign="top">
       <img src="public/screenshots/light-table-avatars.png" alt="NyAnime Light Table Theme and Anime Character Avatar Picker" width="100%" />
       <br/>
-      <sub><b>Light Table Theme &amp; Character Avatars</b> — Switchable warm paper light mode (`#F1EFE9`), playback/alert controls, and 23 curated anime character avatars synced to Firestore.</sub>
+      <sub><b>Light Table Theme &amp; Character Avatars</b> — Switchable warm paper light mode (`#F1EFE9`), playback/alert preferences, and 23 curated anime character avatars synced to Firestore.</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## Architecture & Capabilities
+## Deployments & Branches
 
-### Streaming & Proxy Engine
+| Edition | Branch | URL | Notes |
+|:--------|:-------|:----|:------|
+| **NyAnime v4 (Current)** | [`main-v2`](https://github.com/AnjishnuSengupta/nyanime/tree/main-v2) *(Default)* | **[www.nyanime.qd.je](https://www.nyanime.qd.je)** | Primary production deployment |
+| **NyAnime v4 (Mirror)** | `main-v2` | **[nyanime.qzz.io](https://nyanime.qzz.io)** | Alternate domain mirror |
+| **NyAnime v3 (Legacy)** | [`main`](https://github.com/AnjishnuSengupta/nyanime/tree/main) | **[old.nyanime.qd.je](https://old.nyanime.qd.je)** | Archived legacy v3 release |
 
-- **Tiered Multi-Provider Extraction**: Resolves direct HLS/MP4 streams concurrently across **ZokoAnime**, **MegaPlay** (SubtleCrypto AES-256-CBC decryption via `/stream/ani/*`), **Anikoto** (`anikototv.to` / `anikotoapi.site` HLS + direct `Anikoto` iframe server), **JustAnime**, **Shiro**, **Shonen**, **HiAnime**, **KickAssAnime**, and **AnimeHeaven**, plus **VidSrc** embed fallback and a separate opt-in **Torrent** server.
-- **Zero-Copy Edge `/stream` Proxy**: Streams Web `ReadableStream` responses directly on Cloudflare Workers with `cf` segment caching, disguising/normalizing binary MIME types (`video/mp2t`, `video/mp4`, `video/iso.segment`), `Accept-Ranges` byte seeking, and strict SSRF + DNS-rebinding guards.
-- **Tuned `hls.js` Playback**: Proactive next-fragment prefetching (`startFragPrefetch`), 60s–180s adaptive buffering, non-fatal stall recovery, and position preservation when switching servers mid-episode.
-- **Crowd-Sourced AniSkip Timings**: Per-anime, per-episode OP/ED skip windows fetched from `/api/anime/[anilistId]/skip-times` (`api.aniskip.com`) matched against actual video duration.
-- **First-Party Artwork Fallback**: Same-origin `/api/media` image proxy and `jimaku.cc` + provider WebVTT subtitle merging.
+---
 
-### Community, Sync & UX
+## Core Features
 
-- **Real-Time Firestore Comments**: Publicly readable top-level comment streams (`comments/{animeId}/items`), threaded replies, optimistic likes, and owner deletion enforced by `firestore.rules` and composite indexes.
-- **23 Curated Anime Character Avatars**: Select from verified MyAnimeList character portraits (`Naruto`, `Goku`, `Luffy`, `Levi`, `Rem`, etc.) synced directly to Firestore user documents and comment threads.
-- **Hybrid Auth & Local-First Library**: Email/password, Google OAuth, password reset flows, plus instant local persistence for Watchlist (`Watching`, `Plan`, `Completed`), Favorites, History, and Airing Notifications.
-- **3D Cel Stack Spotlight & Themes**: Multi-plane pointer/gyroscope 3D parallax hero, Light/Dark table switcher, random shuffle riffle, mobile bottom thumb dock, and installable PWA (`sw.js`).
-- **Terminal Companion (`NY-CLI`)**: Shared `/api/cli/*` and `/cli-login` endpoints keep watch history and playback synced between web and terminal (`npx nyanime-cli`).
+### Streaming, Subtitles & Proxy Engine
+
+- **Tiered Multi-Provider Extraction**: Resolves direct HLS/MP4 streams concurrently across **ZokoAnime**, **MegaPlay** (SubtleCrypto AES-256-CBC decryption via `/stream/ani/*`), **Anikoto** (`anikototv.to` / `anikotoapi.site` HLS + direct `Anikoto` iframe server), **JustAnime**, **Shiro**, **Shonen**, **HiAnime**, **KickAssAnime**, and **AnimeHeaven**, with **VidSrc** embed fallback and an opt-in **Torrent** server kept separate from auto-selected servers.
+- **Smart Subtitle Control**: Automatically selects **English** as the primary subtitle for **Sub** anime and defaults subtitles to **Off** for **Dub** (with manual override anytime), prevents duplicate/overlapping tracks, and offers an optional **Secondary** subtitle stacked cleanly at the top of the frame.
+- **Tuned `hls.js` + Zero-Copy `/stream` Edge Proxy**: Proactive segment prefetching (`startFragPrefetch`), 60s–180s buffering, position preservation across server switches, MIME normalization, edge segment caching, and strict SSRF & DNS-rebinding guards.
+- **Real AniSkip OP/ED Timings**: Queries `/api/anime/[anilistId]/skip-times` (`api.aniskip.com`) matched to episode duration for accurate per-anime Skip Intro & Skip Outro pills.
+- **Same-Origin Artwork & Subtitle Merging**: `/api/media` image proxy fallback paired with `jimaku.cc` and provider WebVTT subtitle tracks.
+
+### Community, Sync & Experience
+
+- **Legitimate Cloud Firestore Comments**: Real-time public comment feeds (`comments/{animeId}/items`), threaded replies, optimistic likes, and owner deletion governed by `firestore.rules` and composite indexes.
+- **23 Curated Anime Character Avatars**: Selectable character portraits (`Naruto`, `Goku`, `Luffy`, `Levi`, `Rem`, etc.) synced directly to Firestore profiles and comments.
+- **Hybrid Auth & Local-First Library**: Email/password, Google OAuth, and password reset alongside local persistence for Watchlist (`Watching`, `Plan`, `Completed`), Favorites, Watch History, and live Airing Notifications.
+- **Motion & Keyboard UX**: Pointer-tilted 3D Spotlight hero, Light/Dark table switcher, random shuffle stack, Cmd/Ctrl+K quick search, mobile bottom thumb dock, installable PWA (`sw.js`), and full keyboard/touch player gestures.
+- **Terminal Companion (`NY-CLI`)**: Shared `/api/cli/*` and `/cli-login` endpoints sync watch progress between web and `npx nyanime-cli`.
 
 ---
 
@@ -109,7 +120,7 @@ npm run dev
 
 Open `http://localhost:3000`.
 
-### Build & Cloudflare Deployment
+### Build & Production Commands
 
 ```bash
 # Type-check
@@ -119,17 +130,14 @@ Open `http://localhost:3000`.
 npm run build
 npm run start
 
-# Cloudflare Workers build & deploy (@opennextjs/cloudflare)
+# Edge Worker build & deploy
 npm run build:cf
 npm run deploy:cf
-
-# Generate Cloudflare Pages proxy bundle
-npm run build:pages-proxy
 ```
 
 ### Environment Variables
 
-See [`.env.example`](.env.example) for the complete list:
+See [`.env.example`](.env.example) for all supported keys:
 
 ```env
 NEXT_PUBLIC_SITE_URL=https://www.nyanime.qd.je
@@ -155,21 +163,83 @@ JIMAKU_API_TOKEN=your_jimaku_token
 |:------|:-------------|
 | **Framework** | Next.js 16 (App Router, Turbopack), React 19, TypeScript 5 |
 | **Styling & Motion** | Tailwind CSS v4, Motion (`motion/react`), GSAP (`ScrollTrigger`), Lenis, Lucide Icons |
-| **Streaming & Media** | `hls.js`, Tier 1/2 providers (Anikoto, MegaPlay, ZokoAnime, JustAnime, Shiro, etc.), `/stream` edge proxy, AniSkip API, `jimaku.cc` |
-| **Edge & Hosting** | Cloudflare Workers (`@opennextjs/cloudflare`), Cloudflare Pages Service Binding, Smart Placement |
+| **Streaming & Media** | `hls.js`, Multi-provider resolvers (Anikoto, MegaPlay, ZokoAnime, JustAnime, Shiro, etc.), `/stream` proxy, AniSkip API, `jimaku.cc` |
+| **Edge Runtime** | `@opennextjs/cloudflare`, Custom DoH/DNS (`1.1.1.1`/`8.8.8.8`), Smart Placement |
 | **Data & Auth** | AniList GraphQL, AniZip & Jikan fallbacks, SWR, Firebase Auth 13, Cloud Firestore, Firebase Admin SDK 14 |
 
 ---
 
-## Credits
+## ⭐ Star History
 
-- **Providers & CLI**: [ny-cli](https://github.com/AnjishnuSengupta/ny-cli), [Teramoto669/anikoto-API](https://github.com/Teramoto669/anikoto-API), [anime-sdk](https://github.com/hexxt-git/anime-sdk)
-- **Skip Timings & Subtitles**: [AniSkip](https://aniskip.com), [jimaku.cc](https://jimaku.cc)
-- **Metadata**: [AniList](https://anilist.co), [Jikan](https://jikan.moe), [AniZip](https://ani.zip)
+<div align="center">
+
+<a href="https://www.star-history.com/?repos=AnjishnuSengupta%2Fnyanime&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=AnjishnuSengupta/nyanime&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=AnjishnuSengupta/nyanime&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=AnjishnuSengupta/nyanime&type=date&legend=top-left" />
+ </picture>
+</a>
+
+</div>
 
 ---
 
-## License
+## Credits & Thanks
 
-Licensed under the **[MIT License](LICENSE)** by **[Anjishnu Sengupta](https://github.com/AnjishnuSengupta)**.
-*Educational project — NyAnime hosts no media files on its own servers; all streams and subtitles are resolved on demand from external sources.*
+<div align="center">
+
+| | |
+|:-:|:-:|
+| 🖥️ **Providers & CLI** | [ny-cli](https://github.com/AnjishnuSengupta/ny-cli), [Teramoto669/anikoto-API](https://github.com/Teramoto669/anikoto-API), [anime-sdk](https://github.com/hexxt-git/anime-sdk) |
+| ⏭️ **Skip Timings & Subtitles** | [AniSkip](https://aniskip.com), [jimaku.cc](https://jimaku.cc) |
+| 🎞️ **Metadata APIs** | [AniList GraphQL](https://anilist.co), [Jikan (MyAnimeList)](https://jikan.moe), [AniZip](https://ani.zip) |
+
+</div>
+
+---
+
+## 📜 License
+
+<div align="center">
+
+This project is licensed under the **MIT License**.
+
+Use freely. Give credit. Build cool things.
+
+</div>
+
+---
+
+<div align="center">
+
+### ⚠️ Disclaimer
+
+<samp>
+This is an educational project. No video content is hosted on our servers.<br/>
+All streams are sourced from public torrent trackers and third-party providers. Use responsibly.
+</samp>
+
+<br/><br/>
+
+<samp>
+
+*"In a world full of filler episodes, be the main arc."* ✦
+
+</samp>
+
+<br/>
+
+**Made by [Anjishnu](https://github.com/AnjishnuSengupta)**
+
+<br/>
+
+<a href="https://www.instagram.com/anjishnu.prolly" target="_blank" rel="noopener noreferrer">
+  <img src="public/instagram-badge.svg" alt="Follow @anjishnu.prolly on Instagram" height="44" />
+</a>
+
+<br/><br/>
+
+⭐ Star this repo if you found it useful!
+
+</div>

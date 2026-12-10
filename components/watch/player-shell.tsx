@@ -58,6 +58,22 @@ function formatClock(seconds: number) {
   return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`
 }
 
+function stripVttMarkup(text: string): string {
+  return text
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim()
+}
+
+function pickDefaultEnglishLabel(labels: string[]): string | null {
+  const exact = labels.find((l) => l.toLowerCase() === 'english')
+  if (exact) return exact
+  const partial = labels.find((l) => /\benglish\b|^en\b/i.test(l))
+  return partial ?? labels[0] ?? null
+}
+
 export function PlayerShell({
   animeId,
   malId,
@@ -123,7 +139,13 @@ export function PlayerShell({
     { label: 'Auto', level: -1 },
   ])
   const [selectedLevel, setSelectedLevel] = useState<number>(-1)
-  const [subtitle, setSubtitle] = useState<string>('English')
+  const [subtitle, setSubtitle] = useState<string>(() => (userState.playback.audio === 'dub' ? 'Off' : 'English'))
+  const [secondarySubtitle, setSecondarySubtitle] = useState<string>('Off')
+  const [dualCues, setDualCues] = useState<{ primary: string[]; secondary: string[] }>({
+    primary: [],
+    secondary: [],
+  })
+  const userSubChoiceRef = useRef<boolean>(false)
   const [stage, setStage] = useState<{ status: StageStatus; label: string }>({
     status: 'connecting',
     label: 'Resolving stream sources...',
@@ -267,6 +289,14 @@ export function PlayerShell({
     setPlaying(false)
   }, [animeId, episode, fallbackTotal])
 
+  // Apply Sub (English primary) / Dub (Off) subtitle defaults on episode or audio toggle
+  useEffect(() => {
+    userSubChoiceRef.current = false
+    setSubtitle(audio === 'dub' ? 'Off' : 'English')
+    setSecondarySubtitle('Off')
+    setDualCues({ primary: [], secondary: [] })
+  }, [animeId, episode, audio])
+
   // Orchestrate playback sources with AbortController on rapid episode/audio switching
   useEffect(() => {
     const controller = new AbortController()
@@ -356,22 +386,42 @@ export function PlayerShell({
 
   const availableTracks = useMemo(() => {
     if (!currentSource || isEmbed) return []
-    return currentSource.tracks.map((t) => ({
-      lang: t.lang,
-      src: toProxiedStreamUrl(t.url, currentSource.headers, true),
-    }))
+    const labelCounts = new Map<string, number>()
+    const seenUrls = new Set<string>()
+    const unique: Array<{ lang: string; src: string }> = []
+    for (const t of currentSource.tracks) {
+      const proxied = toProxiedStreamUrl(t.url, currentSource.headers, true)
+      if (!proxied || seenUrls.has(proxied)) continue
+      seenUrls.add(proxied)
+      const baseLang = (t.lang || 'English').trim() || 'English'
+      const count = (labelCounts.get(baseLang) || 0) + 1
+      labelCounts.set(baseLang, count)
+      const label = count === 1 ? baseLang : `${baseLang} · ${count}`
+      unique.push({ lang: label, src: proxied })
+    }
+    return unique
   }, [currentSource, isEmbed])
 
   const subtitleOptions = useMemo(() => {
-    const langs = availableTracks.map((t) => t.lang)
-    return ['Off', ...Array.from(new Set(langs))]
+    return ['Off', ...availableTracks.map((t) => t.lang)]
   }, [availableTracks])
 
   useEffect(() => {
-    if (subtitle !== 'Off' && subtitleOptions.length > 1 && !subtitleOptions.includes(subtitle)) {
-      setSubtitle(subtitleOptions[1])
+    const trackLabels = availableTracks.map((t) => t.lang)
+    if (trackLabels.length === 0) return
+
+    if (audio === 'sub' && !userSubChoiceRef.current) {
+      const preferred = pickDefaultEnglishLabel(trackLabels)
+      if (preferred && subtitle !== preferred) setSubtitle(preferred)
+    } else if (subtitle !== 'Off' && !trackLabels.includes(subtitle)) {
+      const fallback = audio === 'dub' ? 'Off' : pickDefaultEnglishLabel(trackLabels) || 'Off'
+      setSubtitle(fallback)
     }
-  }, [subtitle, subtitleOptions])
+
+    if (secondarySubtitle !== 'Off' && (!trackLabels.includes(secondarySubtitle) || secondarySubtitle === subtitle)) {
+      setSecondarySubtitle('Off')
+    }
+  }, [audio, availableTracks, subtitle, secondarySubtitle])
 
   // Initialize HLS.js or native <video> source
   useEffect(() => {
@@ -446,6 +496,8 @@ export function PlayerShell({
           levelLoadingRetryDelay: 800,
         })
 
+        hls.subtitleDisplay = false
+        hls.subtitleTrack = -1
         hlsRef.current = hls
         hlsActiveRef.current = true
         hls.loadSource(proxiedSourceUrl)
@@ -595,30 +647,93 @@ export function PlayerShell({
     video.playbackRate = boost2x ? 2 : speed
   }, [volume, muted, speed, boost2x, currentSource?.id])
 
+  const hasSecondarySub =
+    secondarySubtitle !== 'Off' && subtitle !== 'Off' && secondarySubtitle !== subtitle
+
+  const readTrackCues = useCallback((track: TextTrack | null): string[] => {
+    if (!track?.activeCues) return []
+    const out: string[] = []
+    for (let i = 0; i < track.activeCues.length; i++) {
+      const cue = track.activeCues[i] as VTTCue | undefined
+      const cleaned = stripVttMarkup(cue?.text || '')
+      if (cleaned && !out.includes(cleaned)) out.push(cleaned)
+    }
+    return out
+  }, [])
+
   const syncTextTracks = useCallback(() => {
     const video = videoRef.current
     if (!video) return
     const tracks = video.textTracks
+    let primaryTrack: TextTrack | null = null
+    let secondaryTrack: TextTrack | null = null
+
     for (let i = 0; i < tracks.length; i++) {
       const tr = tracks[i]
-      if (subtitle === 'Off') {
-        tr.mode = 'disabled'
-      } else if (tr.label === subtitle || tr.language === subtitle) {
-        tr.mode = 'showing'
+      if (
+        !primaryTrack &&
+        subtitle !== 'Off' &&
+        (tr.label === subtitle || tr.language === subtitle)
+      ) {
+        primaryTrack = tr
+        tr.mode = hasSecondarySub ? 'hidden' : 'showing'
+      } else if (
+        hasSecondarySub &&
+        !secondaryTrack &&
+        (tr.label === secondarySubtitle || tr.language === secondarySubtitle)
+      ) {
+        secondaryTrack = tr
+        tr.mode = 'hidden'
       } else {
         tr.mode = 'disabled'
       }
     }
-  }, [subtitle])
+
+    if (hasSecondarySub) {
+      setDualCues({
+        primary: readTrackCues(primaryTrack),
+        secondary: readTrackCues(secondaryTrack),
+      })
+    } else {
+      setDualCues({ primary: [], secondary: [] })
+    }
+  }, [subtitle, secondarySubtitle, hasSecondarySub, readTrackCues])
 
   useEffect(() => {
     const video = videoRef.current
     if (!video) return
     syncTextTracks()
     const tracks = video.textTracks
-    tracks.addEventListener('addtrack', syncTextTracks)
-    return () => tracks.removeEventListener('addtrack', syncTextTracks)
-  }, [syncTextTracks, availableTracks])
+    const boundTracks: TextTrack[] = []
+
+    const bindCueListeners = () => {
+      while (boundTracks.length) {
+        const old = boundTracks.pop()
+        old?.removeEventListener('cuechange', syncTextTracks)
+      }
+      if (!hasSecondarySub) return
+      for (let i = 0; i < tracks.length; i++) {
+        const tr = tracks[i]
+        if (tr.mode === 'hidden') {
+          tr.addEventListener('cuechange', syncTextTracks)
+          boundTracks.push(tr)
+        }
+      }
+    }
+
+    bindCueListeners()
+    const onAddTrack = () => {
+      syncTextTracks()
+      bindCueListeners()
+    }
+    tracks.addEventListener('addtrack', onAddTrack)
+    return () => {
+      tracks.removeEventListener('addtrack', onAddTrack)
+      while (boundTracks.length) {
+        boundTracks.pop()?.removeEventListener('cuechange', syncTextTracks)
+      }
+    }
+  }, [syncTextTracks, availableTracks, hasSecondarySub, currentSource?.id])
 
   // Verified-origin postMessage listener for embed servers (MegaPlay / VidSrc)
   useEffect(() => {
@@ -1027,11 +1142,41 @@ export function PlayerShell({
                   label={track.lang}
                   srcLang={track.lang.slice(0, 2).toLowerCase()}
                   src={track.src}
-                  default={subtitle === track.lang}
                 />
               ))}
             </video>
           )}
+
+          {/* Dual-subtitle stacked non-overlapping captions when secondary subtitle is enabled */}
+          {!isEmbed && hasSecondarySub ? (
+            <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-4 text-center">
+              <div className="flex flex-col items-center gap-1">
+                {dualCues.secondary.map((line, i) => (
+                  <span
+                    key={`sec-${i}`}
+                    className="max-w-2xl whitespace-pre-line rounded bg-[#0D1014]/80 px-3 py-1 text-sm text-[#ECE8DF]/90 shadow"
+                  >
+                    {line}
+                  </span>
+                ))}
+              </div>
+              <div
+                className={cn(
+                  'flex flex-col items-center gap-1 transition-[margin] duration-200',
+                  hideChrome ? 'mb-2' : 'mb-14'
+                )}
+              >
+                {dualCues.primary.map((line, i) => (
+                  <span
+                    key={`pri-${i}`}
+                    className="max-w-2xl whitespace-pre-line rounded bg-[#0D1014]/88 px-3.5 py-1.5 text-base font-medium text-[#ECE8DF] shadow md:text-lg"
+                  >
+                    {line}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
 
           {/* Center loading / error / play prompt */}
           {!isEmbed && stage.status !== 'ready' ? (
@@ -1247,23 +1392,57 @@ export function PlayerShell({
                 </ControlButton>
 
                 {openMenu ? (
-                  <div className="acetate absolute bottom-12 right-0 z-30 flex min-w-36 flex-col rounded-lg border border-rule p-1 text-paper">
-                    {openMenu === 'cc'
-                      ? subtitleOptions.map((opt) => (
+                  <div className="acetate absolute bottom-12 right-0 z-30 flex max-h-72 min-w-44 flex-col overflow-y-auto rounded-lg border border-rule p-1 text-paper">
+                    {openMenu === 'cc' ? (
+                      <>
+                        <span className="px-3 py-1 font-condensed text-xs uppercase tracking-wide text-graphite">
+                          Primary
+                        </span>
+                        {subtitleOptions.map((opt) => (
                           <button
-                            key={opt}
+                            key={`pri-${opt}`}
                             type="button"
                             onClick={() => {
+                              userSubChoiceRef.current = true
                               setSubtitle(opt)
+                              if (opt === 'Off' || opt === secondarySubtitle) {
+                                setSecondarySubtitle('Off')
+                              }
                               setOpenMenu(null)
                             }}
-                            className="press flex h-9 items-center justify-between rounded px-3 text-sm hover:bg-ink-0/60"
+                            className="press flex h-9 shrink-0 items-center justify-between gap-3 rounded px-3 text-sm hover:bg-ink-0/60"
                           >
-                            {opt}
-                            {subtitle === opt ? <Check className="size-4 text-blueline" aria-hidden /> : null}
+                            <span className="truncate">{opt}</span>
+                            {subtitle === opt ? <Check className="size-4 shrink-0 text-blueline" aria-hidden /> : null}
                           </button>
-                        ))
-                      : null}
+                        ))}
+                        {availableTracks.length >= 2 && subtitle !== 'Off' ? (
+                          <>
+                            <span className="mt-1 border-t border-rule px-3 pb-1 pt-2 font-condensed text-xs uppercase tracking-wide text-graphite">
+                              Secondary
+                            </span>
+                            {['Off', ...availableTracks.map((t) => t.lang).filter((l) => l !== subtitle)].map(
+                              (opt) => (
+                                <button
+                                  key={`sec-${opt}`}
+                                  type="button"
+                                  onClick={() => {
+                                    setSecondarySubtitle(opt)
+                                    setOpenMenu(null)
+                                  }}
+                                  className="press flex h-9 shrink-0 items-center justify-between gap-3 rounded px-3 text-sm hover:bg-ink-0/60"
+                                >
+                                  <span className="truncate">{opt}</span>
+                                  {secondarySubtitle === opt ? (
+                                    <Check className="size-4 shrink-0 text-blueline" aria-hidden />
+                                  ) : null}
+                                </button>
+                              )
+                            )}
+                          </>
+                        ) : null}
+                      </>
+                    ) : null}
                     {openMenu === 'quality'
                       ? qualityOptions.map((opt) => (
                           <button

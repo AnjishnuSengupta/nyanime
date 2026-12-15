@@ -14,6 +14,8 @@ import { PageTransition } from '@/components/shell/page-transition'
 
 type Props = { params: Promise<{ id: string }> }
 
+export const revalidate = 3600
+
 const load = cache(async (idParam: string) => {
   const id = Number(idParam)
   if (!Number.isInteger(id) || id <= 0) notFound()
@@ -36,10 +38,10 @@ export default async function AnimePage({ params }: Props) {
   const episodes = buildEpisodes(media)
   const compactMedia = toClientMedia(media)
   const compactEpisodes =
-    episodes.length > 200
+    episodes.length > 100
       ? episodes.map((e) => ({
           ...e,
-          brief: e.brief && e.brief.length > 160 ? `${e.brief.slice(0, 157)}...` : e.brief,
+          brief: e.brief && e.brief.length > 120 ? `${e.brief.slice(0, 117)}...` : e.brief,
         }))
       : episodes
   const firstEpisode = episodes.find((e) => e.aired)?.number ?? null

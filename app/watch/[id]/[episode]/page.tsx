@@ -10,6 +10,8 @@ import { PageTransition } from '@/components/shell/page-transition'
 
 type Props = { params: Promise<{ id: string; episode: string }> }
 
+export const revalidate = 3600
+
 const load = cache(async (id: string, episode: string) => {
   const animeId = Number(id)
   const ep = Number(episode)

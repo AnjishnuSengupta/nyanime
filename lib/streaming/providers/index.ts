@@ -40,6 +40,14 @@ const PROVIDER_CACHE_TTL = 90 * 1000
 const torrentCache = new Map<string, { data: ProviderStreamSource[]; ts: number }>()
 const TORRENT_CACHE_TTL = 3 * 60 * 1000
 
+function setBounded<K, V>(map: Map<K, V>, key: K, val: V, maxEntries: number) {
+  map.set(key, val)
+  if (map.size > maxEntries) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+}
+
 export interface CanonicalMetadata {
   anilistId: number | null
   malId: number | null
@@ -89,7 +97,7 @@ export async function resolveAnimeMetadata(
   const hasClientMeta = Boolean(fallback.malId && (fallback.titleEn || fallback.titleRo))
   if (IS_WORKERD && hasClientMeta) {
     const fastMeta = getFallbackMeta(numId, fallback)
-    metadataCache.set(cacheKey, { data: fastMeta, ts: Date.now() })
+    setBounded(metadataCache, cacheKey, { data: fastMeta, ts: Date.now() }, 200)
     return fastMeta
   }
 
@@ -158,7 +166,7 @@ export async function resolveAnimeMetadata(
           season: null,
           isMovie: media.format === 'MOVIE' || Boolean(fallback.isMovie),
         }
-        metadataCache.set(cacheKey, { data: result, ts: Date.now() })
+        setBounded(metadataCache, cacheKey, { data: result, ts: Date.now() }, 200)
         return result
       }
     }
@@ -188,7 +196,7 @@ export async function resolveAnimeMetadata(
         season: null,
         isMovie: fmt === 'MOVIE' || Boolean(fallback.isMovie),
       }
-      metadataCache.set(cacheKey, { data: result, ts: Date.now() })
+      setBounded(metadataCache, cacheKey, { data: result, ts: Date.now() }, 200)
       return result
     }
   } catch {
@@ -319,7 +327,7 @@ export async function resolveAllProviders(context: ProviderContext): Promise<Pro
   }
 
   if (deduped.length) {
-    providerCache.set(cacheKey, { data: deduped, ts: Date.now() })
+    setBounded(providerCache, cacheKey, { data: deduped, ts: Date.now() }, 150)
   }
 
   return deduped
@@ -356,7 +364,7 @@ export async function resolveTorrentProvider(context: ProviderContext): Promise<
       score: 1,
     }))
     if (normalized.length > 0) {
-      torrentCache.set(cacheKey, { data: normalized, ts: Date.now() })
+      setBounded(torrentCache, cacheKey, { data: normalized, ts: Date.now() }, 100)
     }
     return normalized
   } catch {

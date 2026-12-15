@@ -64,6 +64,10 @@ async function fetchGqlFresh<T>(query: string, variables: Record<string, unknown
           freshUntil: now + freshMs,
           staleUntil: now + 6 * 60 * 60 * 1000,
         })
+        if (memCache.size > 250) {
+          const oldest = memCache.keys().next().value
+          if (oldest !== undefined) memCache.delete(oldest)
+        }
         return json.data as T
       } catch (err) {
         lastErr = err

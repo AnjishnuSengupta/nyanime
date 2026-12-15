@@ -12,7 +12,7 @@ import { SceneBreak } from '@/components/home/scene-break'
 import { SectionHeading } from '@/components/cel/motifs'
 import { PageTransition } from '@/components/shell/page-transition'
 
-export const revalidate = 900
+export const revalidate = 1800
 
 const CYLINDER_GENRES = ['Action', 'Romance', 'Slice of Life', 'Fantasy', 'Mecha', 'Sports', 'Horror', 'Mystery', 'Comedy', 'Sci-Fi']
 

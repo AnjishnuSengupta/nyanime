@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: nyanime-backend
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main-v2
+    buildCommand: npm install && npm run build
+    startCommand: npm run start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOSTNAME
+        value: 0.0.0.0
+      - key: NEXT_PUBLIC_SITE_URL
+        value: https://www.nyanime.qd.je
+      - key: NEXT_PUBLIC_APP_NAME
+        value: NyAnime
+      - key: NEXT_PUBLIC_APP_VERSION
+        value: 4.0.0
+      - key: JIMAKU_API_TOKEN
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT
+        sync: false

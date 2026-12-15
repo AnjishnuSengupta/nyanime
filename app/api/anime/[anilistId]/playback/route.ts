@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { IS_WORKERD } from '@/lib/streaming/net'
 import {
   resolveAllProviders,
   resolveAnimeMetadata,
@@ -40,6 +41,7 @@ export async function GET(
       isMovie,
     })
 
+    const wantTorrent = sp.get('torrent') === '1'
     const subTargetId = meta.anilistId || anilistId
     const [subRes, providerRes, torrentRes] = await Promise.allSettled([
       safeEpisode ? fetchJimakuSubtitles(subTargetId, safeEpisode) : Promise.resolve([]),
@@ -49,17 +51,20 @@ export async function GET(
         audioKind: audioType,
         signal: req.signal,
       }),
-      resolveTorrentProvider({
-        ...meta,
-        episodeNumber: epNum,
-        audioKind: audioType,
-        signal: req.signal,
-      }),
+      // On 10ms-capped Cloudflare Workers, defer torrent scraping unless requested or normal sources fail
+      !IS_WORKERD || wantTorrent
+        ? resolveTorrentProvider({
+            ...meta,
+            episodeNumber: epNum,
+            audioKind: audioType,
+            signal: req.signal,
+          })
+        : Promise.resolve([]),
     ])
 
     let subtitleTracks = subRes.status === 'fulfilled' ? subRes.value : []
     const sources = providerRes.status === 'fulfilled' && Array.isArray(providerRes.value) ? providerRes.value : []
-    const torrentSources =
+    let torrentSources =
       torrentRes.status === 'fulfilled' && Array.isArray(torrentRes.value) ? torrentRes.value : []
 
     const directApiSources = sources.filter(
@@ -161,6 +166,15 @@ export async function GET(
           : `Server ${idx + 1}`,
     }))
 
+    if (IS_WORKERD && !wantTorrent && orderedNormalSources.length === 0) {
+      torrentSources = await resolveTorrentProvider({
+        ...meta,
+        episodeNumber: epNum,
+        audioKind: audioType,
+        signal: req.signal,
+      }).catch(() => [])
+    }
+
     const normalizedTorrentSources = torrentSources.map((src) => ({
       ...src,
       quality: 'torrent',
@@ -170,10 +184,18 @@ export async function GET(
     // Keep torrent strictly separate from Server 1; it enters only after all normal servers fail or when user picks it
     const orderedSources = [...orderedNormalSources, ...normalizedTorrentSources]
 
-    return NextResponse.json({
-      sources: orderedSources,
-      tracks: subtitleTracks,
-    })
+    return NextResponse.json(
+      {
+        sources: orderedSources,
+        tracks: subtitleTracks,
+      },
+      {
+        headers:
+          orderedSources.length > 0
+            ? { 'Cache-Control': 'public, s-maxage=90, stale-while-revalidate=180' }
+            : { 'Cache-Control': 'no-store' },
+      }
+    )
   } catch {
     return NextResponse.json({ error: 'Internal playback orchestration error' }, { status: 500 })
   }

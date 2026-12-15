@@ -142,6 +142,15 @@ interface RawBackendPlaybackResponse {
 }
 
 const RELAY_BACKEND_BASE = 'https://backend.nyanime.qzz.io'
+let lastWarmAt = 0
+
+export function warmRelayBackend(): void {
+  if (typeof window === 'undefined') return
+  const now = Date.now()
+  if (now - lastWarmAt < 4 * 60 * 1000) return
+  lastWarmAt = now
+  fetch(`${RELAY_BACKEND_BASE}/api/health`, { mode: 'no-cors', keepalive: true }).catch(() => {})
+}
 
 function unwrapRelayStreamUrl(rawUrl: string, rawHeaders?: Record<string, string>) {
   let url = rawUrl
@@ -168,6 +177,7 @@ function unwrapRelayStreamUrl(rawUrl: string, rawHeaders?: Record<string, string
 export async function fetchPlaybackSources(
   params: FetchPlaybackParams
 ): Promise<ClientStreamSource[]> {
+  warmRelayBackend()
   const qs = new URLSearchParams({
     episode: String(params.episode),
     audio: params.audio,

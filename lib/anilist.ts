@@ -268,6 +268,31 @@ export async function getAnime(id: number): Promise<MediaDetail | null> {
     }
   } catch (err) {
     if (err instanceof Error && err.message.includes('Not Found')) return null
+    try {
+      const lite = await gql<{ Media: Media | null }>(
+        `${CARD}
+        query DetailLite($id: Int) {
+          Media(id: $id, type: ANIME) { ...card }
+        }`,
+        { id },
+        1800,
+      )
+      if (lite.Media) {
+        const aniZipExtra = await fetchAniZipEpisodeDetails(id).catch(() => null)
+        return {
+          ...lite.Media,
+          source: null,
+          streamingEpisodes: [],
+          episodeDetails: aniZipExtra?.episodeDetails,
+          characters: { edges: [] },
+          relations: { edges: [] },
+          recommendations: { nodes: [] },
+          airingSchedule: { nodes: [] },
+        }
+      }
+    } catch {
+      // Fall through to Kitsu/AniZip/Jikan fallback
+    }
     return fallbackGetAnime(id)
   }
 }

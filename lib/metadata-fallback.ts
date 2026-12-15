@@ -325,10 +325,96 @@ export async function fetchAniZipMappingsOnly(id: number): Promise<{
   })
 }
 
+async function resolveKitsuIdFromMappings(anilistId: number, malId?: number | null): Promise<number | null> {
+  const lookups = [
+    `${KITSU_BASE}/mappings?filter%5BexternalSite%5D=anilist%2Fanime&filter%5BexternalId%5D=${anilistId}&include=item`,
+    ...(malId
+      ? [`${KITSU_BASE}/mappings?filter%5BexternalSite%5D=myanimelist%2Fanime&filter%5BexternalId%5D=${malId}&include=item`]
+      : []),
+  ]
+  for (const url of lookups) {
+    try {
+      const res = await fetchJson<{ data?: Array<{ relationships?: { item?: { data?: { id?: string; type?: string } } } }> }>(
+        url,
+        4500
+      )
+      const item = res.data?.[0]?.relationships?.item?.data
+      if (item?.type === 'anime' && item.id) {
+        const parsed = Number(item.id)
+        if (Number.isFinite(parsed) && parsed > 0) return parsed
+      }
+    } catch {
+      // Try next mapping lookup
+    }
+  }
+  return null
+}
+
+async function fetchJikanFallback(malId: number): Promise<Partial<MediaDetail> | null> {
+  try {
+    const res = await fetchJson<{
+      data?: {
+        mal_id?: number
+        title?: string
+        title_english?: string | null
+        title_japanese?: string | null
+        synopsis?: string | null
+        episodes?: number | null
+        score?: number | null
+        status?: string | null
+        type?: string | null
+        season?: string | null
+        year?: number | null
+        duration?: string | null
+        images?: { jpg?: { large_image_url?: string | null; image_url?: string | null } }
+        genres?: Array<{ name?: string }>
+        trailer?: { youtube_id?: string | null }
+      }
+    }>(`https://api.jikan.moe/v4/anime/${malId}`, 5000)
+    const d = res.data
+    if (!d || (!d.title && !d.title_english && !d.title_japanese)) return null
+    const durMatch = d.duration?.match(/(\d+)\s*min/i)
+    const upperStatus = String(d.status || '').toLowerCase()
+    const status = upperStatus.includes('currently')
+      ? 'RELEASING'
+      : upperStatus.includes('finished')
+        ? 'FINISHED'
+        : upperStatus.includes('not yet')
+          ? 'NOT_YET_RELEASED'
+          : null
+    return {
+      idMal: d.mal_id ?? malId,
+      title: {
+        english: d.title_english || d.title || null,
+        romaji: d.title || d.title_english || null,
+        native: d.title_japanese || null,
+      },
+      coverImage: {
+        extraLarge: d.images?.jpg?.large_image_url || d.images?.jpg?.image_url || null,
+        large: d.images?.jpg?.large_image_url || d.images?.jpg?.image_url || null,
+        color: null,
+      },
+      description: d.synopsis || null,
+      genres: (d.genres || []).map((g) => g.name).filter((n): n is string => Boolean(n)).slice(0, 6),
+      averageScore: typeof d.score === 'number' && Number.isFinite(d.score) ? Math.round(d.score * 10) : null,
+      episodes: d.episodes ?? null,
+      duration: durMatch ? Number(durMatch[1]) : null,
+      status,
+      season: d.season ? d.season.toUpperCase() : null,
+      seasonYear: d.year ?? null,
+      format: d.type ? d.type.toUpperCase() : 'TV',
+      trailer: d.trailer?.youtube_id ? { id: d.trailer.youtube_id, site: 'youtube' } : null,
+    }
+  } catch {
+    return null
+  }
+}
+
 export async function fallbackGetAnime(id: number): Promise<MediaDetail | null> {
   return withFallbackCache(`fb-anime:${id}`, 10 * 60 * 1000, async () => {
     const { aniZip, episodeDetails } = await fetchAniZipEpisodeDetails(id)
-    const kitsuId = aniZip?.mappings?.kitsu_id
+    const malIdFromZip = aniZip?.mappings?.mal_id ?? null
+    const kitsuId = aniZip?.mappings?.kitsu_id ?? (await resolveKitsuIdFromMappings(id, malIdFromZip))
 
     const [kitsuDetail, recs] = await Promise.all([
       kitsuId
@@ -337,10 +423,28 @@ export async function fallbackGetAnime(id: number): Promise<MediaDetail | null> 
       fallbackBrowseAnime({ sort: 'popular', page: 1 }).catch(() => ({ media: [] as Media[] })),
     ])
 
-    if (!aniZip && !kitsuDetail?.data) return null
-
     const incMap = buildIncludedMap(kitsuDetail?.included)
     const mappedKitsu = kitsuDetail?.data ? mapKitsuItem(kitsuDetail.data, incMap) : null
+    const jikanFallback =
+      !mappedKitsu && (malIdFromZip || aniZip?.mappings?.mal_id)
+        ? await fetchJikanFallback(Number(malIdFromZip || aniZip?.mappings?.mal_id))
+        : null
+
+    const firstRawEp = aniZip?.episodes?.['1']
+    const baseTitle = {
+      english: aniZip?.titles?.en || mappedKitsu?.title.english || jikanFallback?.title?.english || null,
+      romaji:
+        aniZip?.titles?.['x-jat'] ||
+        mappedKitsu?.title.romaji ||
+        jikanFallback?.title?.romaji ||
+        aniZip?.titles?.en ||
+        null,
+      native: aniZip?.titles?.ja || mappedKitsu?.title.native || jikanFallback?.title?.native || null,
+    }
+
+    if (!baseTitle.english && !baseTitle.romaji && !baseTitle.native) {
+      return null
+    }
 
     const bannerFromAniZip = aniZip?.images?.find((img) => img.coverType === 'Banner')?.url ?? null
     const posterFromAniZip = aniZip?.images?.find((img) => img.coverType === 'Poster')?.url ?? null
@@ -361,35 +465,29 @@ export async function fallbackGetAnime(id: number): Promise<MediaDetail | null> 
         airingAt: e.info.airedAt!,
       }))
 
-    const firstRawEp = aniZip?.episodes?.['1']
-    const baseTitle = {
-      english: aniZip?.titles?.en || mappedKitsu?.title.english || null,
-      romaji: aniZip?.titles?.['x-jat'] || mappedKitsu?.title.romaji || aniZip?.titles?.en || null,
-      native: aniZip?.titles?.ja || mappedKitsu?.title.native || null,
-    }
-
     return {
       id: aniZip?.mappings?.anilist_id ?? id,
-      idMal: aniZip?.mappings?.mal_id ?? mappedKitsu?.idMal ?? null,
+      idMal: aniZip?.mappings?.mal_id ?? mappedKitsu?.idMal ?? jikanFallback?.idMal ?? null,
       title: baseTitle,
       coverImage: {
-        extraLarge: mappedKitsu?.coverImage.extraLarge || posterFromAniZip,
-        large: mappedKitsu?.coverImage.large || posterFromAniZip,
+        extraLarge: mappedKitsu?.coverImage.extraLarge || jikanFallback?.coverImage?.extraLarge || posterFromAniZip,
+        large: mappedKitsu?.coverImage.large || jikanFallback?.coverImage?.large || posterFromAniZip,
         color: null,
       },
-      bannerImage: mappedKitsu?.bannerImage || bannerFromAniZip,
-      description: mappedKitsu?.description || episodeDetails[1]?.brief || firstRawEp?.overview || null,
-      genres: mappedKitsu?.genres || [],
-      averageScore: mappedKitsu?.averageScore || null,
-      episodes: aniZip?.episodeCount ?? mappedKitsu?.episodes ?? (epEntries.length || null),
-      duration: mappedKitsu?.duration ?? firstRawEp?.runtime ?? 24,
-      status: mappedKitsu?.status ?? 'RELEASING',
-      season: mappedKitsu?.season ?? null,
-      seasonYear: mappedKitsu?.seasonYear ?? null,
-      format: mappedKitsu?.format ?? aniZip?.mappings?.type ?? 'TV',
+      bannerImage: mappedKitsu?.bannerImage || bannerFromAniZip || jikanFallback?.coverImage?.extraLarge || null,
+      description:
+        mappedKitsu?.description || jikanFallback?.description || episodeDetails[1]?.brief || firstRawEp?.overview || null,
+      genres: mappedKitsu?.genres?.length ? mappedKitsu.genres : (jikanFallback?.genres || []),
+      averageScore: mappedKitsu?.averageScore ?? jikanFallback?.averageScore ?? null,
+      episodes: aniZip?.episodeCount ?? mappedKitsu?.episodes ?? jikanFallback?.episodes ?? (epEntries.length || null),
+      duration: mappedKitsu?.duration ?? jikanFallback?.duration ?? firstRawEp?.runtime ?? 24,
+      status: mappedKitsu?.status ?? jikanFallback?.status ?? 'RELEASING',
+      season: mappedKitsu?.season ?? jikanFallback?.season ?? null,
+      seasonYear: mappedKitsu?.seasonYear ?? jikanFallback?.seasonYear ?? null,
+      format: mappedKitsu?.format ?? jikanFallback?.format ?? aniZip?.mappings?.type ?? 'TV',
       studios: mappedKitsu?.studios ?? { nodes: [] },
       nextAiringEpisode: null,
-      trailer: mappedKitsu?.trailer ?? null,
+      trailer: mappedKitsu?.trailer ?? jikanFallback?.trailer ?? null,
       source: 'ANIME',
       streamingEpisodes,
       episodeDetails,

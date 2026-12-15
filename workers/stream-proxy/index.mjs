@@ -100,7 +100,7 @@ export default {
 
     const lowerPath = target.pathname.toLowerCase()
     const isM3U8 = lowerPath.endsWith('.m3u8')
-    const fetchOpts = { headers: upstreamHeaders, redirect: 'follow' }
+    const fetchOpts = { headers: upstreamHeaders, redirect: 'follow', signal: AbortSignal.timeout(12000) }
     if (!isM3U8 && !range) {
       fetchOpts.cf = { cacheEverything: true, cacheTtlByStatus: { '200-299': 3600 } }
     }

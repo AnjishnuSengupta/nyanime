@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   AlertTriangle,
+  Camera,
   Captions,
   Check,
   ChevronLeft,
@@ -23,11 +24,15 @@ import {
   RotateCcw,
   RotateCw,
   Sliders,
+  Users,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react'
 import { Crosshairs } from '@/components/cel/motifs'
+import { ExposureNotesOverlay } from '@/components/party/exposure-notes-overlay'
+import { createPartyRoom } from '@/lib/party/client'
+import type { PartyPlayerBridge } from '@/lib/party/bridge'
 import {
   fetchPlaybackSources,
   toProxiedStreamUrl,
@@ -45,6 +50,7 @@ const SHORTCUTS: [string, string][] = [
   ['0 - 9', 'Jump 0% to 90%'],
   ['F', 'Fullscreen'],
   ['M', 'Mute'],
+  ['C', 'Snap cel frame'],
   ['N', 'Next episode'],
   ['Shift + ?', 'This sheet'],
 ]
@@ -91,6 +97,7 @@ export function PlayerShell({
   durationMin,
   prevHref,
   nextHref,
+  partyBridge,
 }: {
   animeId: number
   malId?: number | null
@@ -108,6 +115,7 @@ export function PlayerShell({
   durationMin: number | null
   prevHref: string | null
   nextHref: string | null
+  partyBridge?: PartyPlayerBridge
 }) {
   const router = useRouter()
   const userState = useUserState()
@@ -157,16 +165,19 @@ export function PlayerShell({
   const [reportOpen, setReportOpen] = useState(false)
   const [reportNote, setReportNote] = useState('')
   const [reportSent, setReportSent] = useState(false)
+  const [creatingParty, setCreatingParty] = useState(false)
   const [lightsOff, setLightsOff] = useState(false)
   const [ripple, setRipple] = useState<{ side: 'left' | 'right'; key: number } | null>(null)
   const [gestureHud, setGestureHud] = useState<string | null>(null)
   const [nextCountdown, setNextCountdown] = useState<number | null>(null)
   const [nextCancelled, setNextCancelled] = useState(false)
+  const [shutterFlash, setShutterFlash] = useState(false)
   const [aniSkip, setAniSkip] = useState<{
     intro: { start: number; end: number } | null
     outro: { start: number; end: number } | null
   }>({ intro: null, outro: null })
   const aniSkipQueriedLenRef = useRef<number>(0)
+  const snapTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
 
   const idleTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const lastTap = useRef<{ time: number; side: 'left' | 'right' }>({ time: 0, side: 'left' })
@@ -807,16 +818,28 @@ export function PlayerShell({
   const togglePlay = useCallback(() => {
     const video = videoRef.current
     if (!video || isEmbed) return
+    if (partyBridge && !partyBridge.canControl) {
+      setGestureHud('Host controls playback')
+      setTimeout(() => setGestureHud(null), 900)
+      return
+    }
     if (video.paused) {
       video.play().catch(() => {})
+      partyBridge?.onUserPlay(video.currentTime || 0)
     } else {
       video.pause()
+      partyBridge?.onUserPause(video.currentTime || 0)
     }
     wake()
-  }, [isEmbed, wake])
+  }, [isEmbed, partyBridge, wake])
 
   const seekTo = useCallback(
-    (sec: number) => {
+    (sec: number, skipPartyBroadcast = false) => {
+      if (partyBridge && !partyBridge.canControl) {
+        setGestureHud('Host controls playback')
+        setTimeout(() => setGestureHud(null), 900)
+        return
+      }
       const video = videoRef.current
       const effectiveTotal =
         video && Number.isFinite(video.duration) && video.duration > 0 ? video.duration : total
@@ -829,9 +852,12 @@ export function PlayerShell({
           // Ignore seek errors while media metadata is mid-swap
         }
       }
+      if (!skipPartyBroadcast) {
+        partyBridge?.onUserSeek(clamped)
+      }
       wake()
     },
-    [isEmbed, total, wake]
+    [isEmbed, partyBridge, total, wake]
   )
 
   const seekBy = useCallback(
@@ -842,8 +868,16 @@ export function PlayerShell({
     [currentTime, isEmbed, seekTo]
   )
 
-  // Next episode 10s countdown ring in the last 20 seconds
-  const inEndWindow = Boolean(nextHref) && total - currentTime <= 20 && currentTime > 10 && !nextCancelled && autoNext
+  // Register HTMLVideoElement with Watch Party sync engine
+  useEffect(() => {
+    if (!partyBridge) return
+    partyBridge.onRegisterVideo(isEmbed ? null : videoRef.current)
+    return () => partyBridge.onRegisterVideo(null)
+  }, [currentSource?.id, isEmbed, partyBridge])
+
+  // Next episode 10s countdown ring in the last 20 seconds (disabled during party mode)
+  const inEndWindow =
+    !partyBridge && Boolean(nextHref) && total - currentTime <= 20 && currentTime > 10 && !nextCancelled && autoNext
   useEffect(() => {
     if (!inEndWindow) {
       setNextCountdown(null)
@@ -884,6 +918,85 @@ export function PlayerShell({
     }
   }, [isEmbed])
 
+  const captureFrame = useCallback(() => {
+    const video = videoRef.current
+    if (!video || isEmbed || video.readyState < 2) {
+      setGestureHud('Play or load a direct stream first')
+      clearTimeout(snapTimerRef.current)
+      snapTimerRef.current = setTimeout(() => setGestureHud(null), 1600)
+      return
+    }
+
+    const width = video.videoWidth || 1280
+    const height = video.videoHeight || 720
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    try {
+      ctx.drawImage(video, 0, 0, width, height)
+
+      // Light Table cel watermark pill (bottom-left)
+      const scale = Math.max(0.75, Math.min(1.35, width / 1280))
+      const fontSize = Math.round(16 * scale)
+      const padX = Math.round(14 * scale)
+      const padY = Math.round(8 * scale)
+      const margin = Math.round(20 * scale)
+      const safeTitle = title.length > 34 ? `${title.slice(0, 31)}...` : title
+      const stampText = `NYANIME · ${safeTitle} · EP ${episode} · ${formatClock(video.currentTime)}`
+
+      ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`
+      const textWidth = ctx.measureText(stampText).width
+      const boxW = Math.min(width - margin * 2, textWidth + padX * 2)
+      const boxH = fontSize + padY * 2
+      const boxX = margin
+      const boxY = height - margin - boxH
+
+      ctx.fillStyle = 'rgba(13, 16, 20, 0.8)'
+      ctx.fillRect(boxX, boxY, boxW, boxH)
+      ctx.fillStyle = '#4F7CF6'
+      ctx.fillRect(boxX, boxY, Math.max(3, Math.round(3 * scale)), boxH)
+      ctx.fillStyle = '#ECE8DF'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(stampText, boxX + padX, boxY + boxH / 2, boxW - padX * 2)
+
+      // Verify pixel readability before download trigger (throws SecurityError if CORS-tainted)
+      const dataUrl = canvas.toDataURL('image/png')
+      const slug = title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 40) || 'anime'
+      const timeTag = formatClock(video.currentTime).replace(':', '-')
+      const link = document.createElement('a')
+      link.href = dataUrl
+      link.download = `${slug}-ep-${episode}-${timeTag}.png`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+
+      setShutterFlash(true)
+      setGestureHud(`Cel frame saved · ${formatClock(video.currentTime)}`)
+      clearTimeout(snapTimerRef.current)
+      snapTimerRef.current = setTimeout(() => {
+        setShutterFlash(false)
+        setGestureHud(null)
+      }, 1500)
+    } catch {
+      setGestureHud('Cross-origin stream blocked frame capture')
+      clearTimeout(snapTimerRef.current)
+      snapTimerRef.current = setTimeout(() => setGestureHud(null), 1800)
+    }
+  }, [episode, isEmbed, title])
+
+  useEffect(() => {
+    return () => {
+      if (snapTimerRef.current) clearTimeout(snapTimerRef.current)
+    }
+  }, [])
+
   // Keyboard controls (disabled inside cross-origin embed)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -908,6 +1021,7 @@ export function PlayerShell({
         seekTo((Number(key) / 10) * total)
       } else if (key === 'f') fullscreen()
       else if (key === 'm') setMuted((m) => !m)
+      else if (key === 'c') captureFrame()
       else if (key === 'n' && nextHref) router.push(nextHref)
       else if (e.key === '?') setHelp((h) => !h)
       else if (key === 'escape') {
@@ -919,7 +1033,7 @@ export function PlayerShell({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [fullscreen, isEmbed, nextHref, router, seekBy, seekTo, togglePlay, total, wake])
+  }, [captureFrame, fullscreen, isEmbed, nextHref, router, seekBy, seekTo, togglePlay, total, wake])
 
   // Mobile gestures: double-tap seek, vertical swipe volume/brightness, long-press 2x speed
   const onStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1147,6 +1261,15 @@ export function PlayerShell({
             </video>
           )}
 
+          {/* Watch Together Exposure Notes overlay (timed cel danmaku) */}
+          {partyBridge && !isEmbed ? (
+            <ExposureNotesOverlay
+              marks={partyBridge.exposureMarks}
+              currentTime={currentTime}
+              enabled={partyBridge.exposureEnabled}
+            />
+          ) : null}
+
           {/* Dual-subtitle stacked non-overlapping captions when secondary subtitle is enabled */}
           {!isEmbed && hasSecondarySub ? (
             <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-4 text-center">
@@ -1238,6 +1361,11 @@ export function PlayerShell({
             </div>
           ) : null}
 
+          {/* Light Table cel snap shutter flash */}
+          {shutterFlash ? (
+            <div aria-hidden className="pointer-events-none absolute inset-0 z-30 bg-[#ECE8DF]/45 transition-opacity duration-200" />
+          ) : null}
+
           {/* Mobile swipe / 2x speed HUD */}
           {gestureHud ? (
             <div className="pointer-events-none absolute left-1/2 top-5 -translate-x-1/2 rounded-full border border-rule bg-[#0D1014]/85 px-3 py-1 font-condensed text-sm text-[#ECE8DF]">
@@ -1256,7 +1384,8 @@ export function PlayerShell({
                 const skipTarget = showSkipIntro
                   ? Math.min(total > 1 ? total - 1 : introEnd, introEnd)
                   : Math.min(total > 1 ? total - 1 : outroEnd, outroEnd)
-                seekTo(skipTarget)
+                seekTo(skipTarget, true)
+                partyBridge?.onUserSkipIntro(skipTarget)
                 setGestureHud(showSkipIntro ? 'Skipped intro' : 'Skipped outro')
                 setTimeout(() => setGestureHud(null), 900)
               }}
@@ -1330,6 +1459,16 @@ export function PlayerShell({
                       title="Outro starts"
                     />
                   ) : null}
+                  {partyBridge && total > 0
+                    ? partyBridge.exposureMarks.slice(-36).map((mark) => (
+                        <span
+                          key={`tick-${mark.id}`}
+                          className="absolute -top-1 h-3.5 w-1 -translate-x-1/2 rounded-full bg-blueline/90 ring-1 ring-[#0D1014]"
+                          style={{ left: `${Math.min(100, Math.max(0, (mark.videoTimeSec / total) * 100))}%` }}
+                          title={`${formatClock(mark.videoTimeSec)} · ${mark.name}: ${mark.text}`}
+                        />
+                      ))
+                    : null}
                 </div>
                 <input
                   type="range"
@@ -1466,7 +1605,14 @@ export function PlayerShell({
                             key={opt}
                             type="button"
                             onClick={() => {
+                              if (partyBridge && !partyBridge.canControl) {
+                                setGestureHud('Host controls playback')
+                                setTimeout(() => setGestureHud(null), 900)
+                                setOpenMenu(null)
+                                return
+                              }
                               setSpeed(opt)
+                              partyBridge?.onUserRateChange(opt)
                               setOpenMenu(null)
                             }}
                             className="press flex h-9 items-center justify-between rounded px-3 text-sm tabular hover:bg-ink-0/60"
@@ -1608,13 +1754,51 @@ export function PlayerShell({
             type="button"
             role="switch"
             aria-checked={dub}
-            onClick={() => userActions.updatePlayback({ audio: dub ? 'sub' : 'dub' })}
+            onClick={() => {
+              const nextAudio = dub ? 'sub' : 'dub'
+              userActions.updatePlayback({ audio: nextAudio })
+              partyBridge?.onUserAudioChange(nextAudio)
+            }}
             className="press flex h-9 items-center gap-2 rounded-md border border-rule bg-ink-1 px-3 text-sm text-paper"
           >
             <span className={!dub ? 'text-blueline' : 'text-graphite'}>Sub</span>
             <span className="text-graphite">/</span>
             <span className={dub ? 'text-blueline' : 'text-graphite'}>Dub</span>
           </button>
+
+          {!partyBridge ? (
+            <button
+              type="button"
+              disabled={creatingParty}
+              onClick={async () => {
+                if (creatingParty) return
+                setCreatingParty(true)
+                try {
+                  const { room } = await createPartyRoom({
+                    animeId,
+                    malId,
+                    title,
+                    episode,
+                    totalEpisodes,
+                    audio,
+                    poster: poster || cover,
+                    basePositionSec: Math.floor(videoRef.current?.currentTime || currentTime || 0),
+                    isPublic: false,
+                    hostName: userState.signedIn ? userState.user.name : 'Animator Host',
+                  })
+                  router.push(`/party/${room.roomId}`)
+                } catch {
+                  setCreatingParty(false)
+                  setGestureHud('Watch Party server unavailable')
+                  setTimeout(() => setGestureHud(null), 1600)
+                }
+              }}
+              className="press flex h-9 items-center gap-1.5 rounded-md border border-blueline/50 bg-blueline/10 px-3 text-sm text-paper hover:bg-blueline/20 disabled:opacity-50"
+            >
+              <Users className="size-4 text-blueline" aria-hidden />
+              {creatingParty ? 'Starting...' : 'Watch Party'}
+            </button>
+          ) : null}
 
           <button
             type="button"
@@ -1628,6 +1812,18 @@ export function PlayerShell({
             <Lightbulb className="size-4" aria-hidden />
             Lights off
           </button>
+
+          {!isEmbed ? (
+            <button
+              type="button"
+              onClick={captureFrame}
+              title="Download Light Table cel frame PNG (C)"
+              className="press flex h-9 items-center gap-1.5 rounded-md border border-rule bg-ink-1 px-3 text-sm text-graphite hover:text-paper"
+            >
+              <Camera className="size-4" aria-hidden />
+              Snap Frame
+            </button>
+          ) : null}
 
           <button
             type="button"
@@ -1659,14 +1855,41 @@ export function PlayerShell({
           ) : null}
         </div>
         <div className="flex shrink-0 gap-2">
-          <EpisodeLink href={prevHref} label="Previous">
-            <ChevronLeft className="size-4" aria-hidden />
-            Prev
-          </EpisodeLink>
-          <EpisodeLink href={nextHref} label="Next" primary>
-            Next
-            <ChevronRight className="size-4" aria-hidden />
-          </EpisodeLink>
+          {partyBridge ? (
+            <>
+              <button
+                type="button"
+                disabled={!partyBridge.canControl || episode <= 1}
+                onClick={() => partyBridge.onUserEpisodeAdvance(episode - 1)}
+                aria-label="Previous episode"
+                className="press flex h-11 items-center gap-1 rounded-md border border-rule px-4 text-sm font-medium text-paper disabled:opacity-40"
+              >
+                <ChevronLeft className="size-4" aria-hidden />
+                Prev
+              </button>
+              <button
+                type="button"
+                disabled={!partyBridge.canControl || Boolean(totalEpisodes && episode >= totalEpisodes)}
+                onClick={() => partyBridge.onUserEpisodeAdvance(episode + 1)}
+                aria-label="Next episode"
+                className="press flex h-11 items-center gap-1 rounded-md bg-blueline px-4 text-sm font-medium text-[var(--on-blueline)] disabled:opacity-40"
+              >
+                Next
+                <ChevronRight className="size-4" aria-hidden />
+              </button>
+            </>
+          ) : (
+            <>
+              <EpisodeLink href={prevHref} label="Previous">
+                <ChevronLeft className="size-4" aria-hidden />
+                Prev
+              </EpisodeLink>
+              <EpisodeLink href={nextHref} label="Next" primary>
+                Next
+                <ChevronRight className="size-4" aria-hidden />
+              </EpisodeLink>
+            </>
+          )}
         </div>
       </div>
 

@@ -148,10 +148,32 @@ export function DetailHero({ media, paragraphs, firstEpisode }: { media: Media; 
     setLibOpen(false)
   }
 
+  const knownEpisodes =
+    media.episodes && media.episodes > 0
+      ? media.episodes
+      : media.nextAiringEpisode && media.nextAiringEpisode.episode > 1
+        ? media.nextAiringEpisode.episode - 1
+        : 0
+  const remainingEpisodes =
+    knownEpisodes > 1 ? Math.max(0, knownEpisodes - (saved?.watchedEpisodes?.length ?? 0)) : 0
+  const bingeMinutes = media.duration && remainingEpisodes > 0 ? remainingEpisodes * media.duration : 0
+  const bingeLabel =
+    bingeMinutes >= 60
+      ? `${Math.floor(bingeMinutes / 60)}h${bingeMinutes % 60 ? ` ${bingeMinutes % 60}m` : ''}`
+      : bingeMinutes > 0
+        ? `${bingeMinutes}m`
+        : null
+  const bingePrefix = saved?.watchedEpisodes?.length
+    ? 'Left'
+    : media.episodes
+      ? 'Binge'
+      : 'Catch-up'
+
   const meta = [
     formatLabel(media.format),
     media.episodes ? `${media.episodes} eps` : null,
     media.duration ? `${media.duration} min` : null,
+    bingeLabel ? `${bingePrefix}: ~${bingeLabel}` : null,
     statusLabel(media.status),
     seasonLabel(media.season, media.seasonYear),
     media.studios.nodes[0]?.name,

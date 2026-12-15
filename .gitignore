@@ -24,5 +24,5 @@ next-env.d.ts
 # cloudflare / opennext
 /.open-next/
 /.pages-dist/
-/.wrangler/
+**/.wrangler/
 .dev.vars*

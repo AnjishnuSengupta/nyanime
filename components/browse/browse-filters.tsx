@@ -1,10 +1,42 @@
 'use client'
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { useEffect, useState, useTransition } from 'react'
+import { useEffect, useRef, useState, useTransition } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Search, SlidersHorizontal, X } from 'lucide-react'
+import { Search, SlidersHorizontal, Sparkles, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+
+const MOOD_PRESETS: ReadonlyArray<{
+  id: string
+  label: string
+  patch: Record<string, string | null>
+}> = [
+  {
+    id: 'cozy',
+    label: 'Cozy Night',
+    patch: { genre: 'Slice of Life', sort: 'SCORE_DESC', score: '7', year: null, season: null, format: null, status: null },
+  },
+  {
+    id: 'sakuga',
+    label: 'Pure Sakuga',
+    patch: { genre: 'Action', sort: 'POPULARITY_DESC', format: 'TV', score: null, year: null, season: null, status: null },
+  },
+  {
+    id: 'mind',
+    label: 'Mind-Bending',
+    patch: { genre: 'Psychological,Mystery', sort: 'SCORE_DESC', score: '8', year: null, season: null, format: null, status: null },
+  },
+  {
+    id: 'movies',
+    label: 'Top Movies',
+    patch: { format: 'MOVIE', sort: 'SCORE_DESC', genre: null, year: null, season: null, status: null, score: null },
+  },
+  {
+    id: 'airing',
+    label: 'Airing Hot',
+    patch: { status: 'RELEASING', sort: 'TRENDING_DESC', genre: null, year: null, season: null, format: null, score: null },
+  },
+]
 import { lenisRef } from '@/components/shell/smooth-scroll'
 
 type Option = { value: string; label: string }
@@ -39,7 +71,9 @@ export function BrowseFilters({
   const [pending, startTransition] = useTransition()
   const [sheet, setSheet] = useState(false)
   const [q, setQ] = useState(params.get('q') ?? '')
-  const [scoreDraft, setScoreDraft] = useState(Number(params.get('score')) || 0)
+  const paramsScore = Number(params.get('score')) || 0
+  const [scoreDraft, setScoreDraft] = useState(paramsScore)
+  const scoreTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
   const selectedGenres = params.get('genre')?.split(',').filter(Boolean) ?? []
   const years = Array.from({ length: 30 }, (_, i) => String(new Date().getFullYear() + 1 - i))
 
@@ -62,12 +96,14 @@ export function BrowseFilters({
   }, [q])
 
   useEffect(() => {
-    const current = Number(params.get('score')) || 0
-    if (scoreDraft === current) return
-    const t = setTimeout(() => update({ score: scoreDraft >= 5 ? String(scoreDraft) : null }), 250)
-    return () => clearTimeout(t)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scoreDraft])
+    setScoreDraft(paramsScore)
+  }, [paramsScore])
+
+  useEffect(() => {
+    return () => {
+      if (scoreTimerRef.current) clearTimeout(scoreTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     if (sheet) lenisRef.current?.stop()
@@ -125,7 +161,12 @@ export function BrowseFilters({
               value={scoreDraft >= 5 ? scoreDraft : 4}
               onChange={(e) => {
                 const v = Number(e.target.value)
-                setScoreDraft(v <= 4 ? 0 : v)
+                const next = v <= 4 ? 0 : v
+                setScoreDraft(next)
+                if (scoreTimerRef.current) clearTimeout(scoreTimerRef.current)
+                scoreTimerRef.current = setTimeout(() => {
+                  update({ score: next >= 5 ? String(next) : null })
+                }, 250)
               }}
               aria-label="Minimum score"
               className="w-full accent-[var(--blueline)]"
@@ -137,6 +178,7 @@ export function BrowseFilters({
         <button
           type="button"
           onClick={() => {
+            if (scoreTimerRef.current) clearTimeout(scoreTimerRef.current)
             setScoreDraft(0)
             update({ genre: null, year: null, season: null, format: null, status: null, score: null })
           }}
@@ -182,6 +224,41 @@ export function BrowseFilters({
             {activeCount ? <span className="rounded-full bg-blueline px-1.5 text-sm text-[var(--on-blueline)] tabular">{activeCount}</span> : null}
           </button>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2" aria-label="Quick mood presets">
+        <span className="inline-flex items-center gap-1 font-condensed text-xs uppercase tracking-wider text-graphite">
+          <Sparkles className="size-3.5 text-blueline" aria-hidden />
+          Moods
+        </span>
+        {MOOD_PRESETS.map((preset) => {
+          const isMatch = Object.entries(preset.patch).every(([k, v]) => (params.get(k) ?? null) === v)
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => {
+                if (scoreTimerRef.current) clearTimeout(scoreTimerRef.current)
+                if (isMatch) {
+                  setScoreDraft(0)
+                  update({ genre: null, year: null, season: null, format: null, status: null, score: null, sort: null })
+                } else {
+                  setScoreDraft(preset.patch.score ? Number(preset.patch.score) : 0)
+                  update(preset.patch)
+                }
+              }}
+              aria-pressed={isMatch}
+              className={cn(
+                'press h-8 rounded-full border px-3 text-xs font-medium transition-colors',
+                isMatch
+                  ? 'border-blueline bg-blueline/18 text-paper'
+                  : 'border-rule bg-ink-1 text-graphite hover:border-paper/40 hover:text-paper'
+              )}
+            >
+              {preset.label}
+            </button>
+          )
+        })}
       </div>
 
       <div className="hidden lg:block">{controls}</div>

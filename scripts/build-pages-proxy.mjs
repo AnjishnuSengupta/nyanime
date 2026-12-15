@@ -12,12 +12,18 @@ if (fs.existsSync(publicDir)) {
 }
 
 // Thin Cloudflare Pages router (<0.4ms CPU):
+// - apex nyanime.qd.je -> https://www.nyanime.qd.je (308 redirect)
+// - /party-api*        -> nyanime-watch-party Worker (HTTP + WebSocket Durable Object rooms)
 // - /stream*           -> nyanime-stream-edge Worker (zero Vercel/Render bandwidth burn)
 // - static assets      -> Cloudflare Pages ASSETS CDN (0ms CPU)
+// - public cacheable   -> Cloudflare edge cache (cuts Vercel SSR/API CPU bursts)
 // - SSR / API routes   -> Vercel Next.js 16 (real ISR, no 10ms CPU cap), with NYANIME_WORKER failover
 const workerSource = `const DEFAULT_VERCEL_ORIGIN = 'https://nyanime-v2.vercel.app';
 const DEFAULT_STREAM_ORIGIN = 'https://nyanime-stream-edge.anjishnusengupta947.workers.dev';
-const STATIC_ASSET_RE = /^\\/(?:screenshots\\/|sw\\.js$|manifest\\.webmanifest$|og-image\\.png$|instagram-badge\\.svg$|icon[^/]*\\.png$|icon\\.svg$|apple-icon\\.png$|favicon\\.ico$)/;
+const DEFAULT_PARTY_ORIGIN = 'https://nyanime-watch-party.anjishnusengupta947.workers.dev';
+const STATIC_ASSET_RE = /^\\/(?:screenshots\\/|sw\\.js$|manifest\\.webmanifest$|og-image\\.png$|instagram-badge\\.svg$|placeholder[-a-z]*\\.(?:jpg|png|svg)$|icon[^/]*\\.png$|icon\\.svg$|apple-icon\\.png$|favicon\\.ico$)/;
+const PUBLIC_API_CACHE_RE = /^\\/(?:api\\/(?:github-stars|media|browse|anime\\/\\d+\\/(?:episodes|skip-times))|robots\\.txt$|sitemap\\.xml$)/;
+const PUBLIC_HTML_CACHE_RE = /^\\/(?:$|schedule$|faq$|privacy$|terms$|party$|anime\\/\\d+$)/;
 
 function forwardHeaders(srcHeaders, publicHost) {
   const headers = new Headers(srcHeaders);
@@ -34,8 +40,31 @@ function forwardHeaders(srcHeaders, publicHost) {
 export default {
   async fetch(request, env) {
     const reqUrl = new URL(request.url);
+    if (reqUrl.hostname === 'nyanime.qd.je') {
+      return Response.redirect('https://www.nyanime.qd.je' + reqUrl.pathname + reqUrl.search, 308);
+    }
+
     const vercelOrigin = (env.VERCEL_ORIGIN || DEFAULT_VERCEL_ORIGIN).replace(/\\/+$/, '');
     const streamOrigin = (env.STREAM_ORIGIN || DEFAULT_STREAM_ORIGIN).replace(/\\/+$/, '');
+    const partyOrigin = (env.PARTY_ORIGIN || DEFAULT_PARTY_ORIGIN).replace(/\\/+$/, '');
+
+    if (reqUrl.pathname === '/party-api' || reqUrl.pathname.startsWith('/party-api/')) {
+      const strippedPath = reqUrl.pathname.slice('/party-api'.length) || '/';
+      const partyTarget = partyOrigin + strippedPath + reqUrl.search;
+      const isWs = (request.headers.get('upgrade') || '').toLowerCase() === 'websocket';
+      try {
+        if (isWs) {
+          return await fetch(partyTarget, { headers: request.headers });
+        }
+        return await fetch(partyTarget, {
+          method: request.method,
+          headers: forwardHeaders(request.headers, reqUrl.host),
+          body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
+        });
+      } catch {
+        return Response.json({ error: 'Watch party edge unreachable' }, { status: 502 });
+      }
+    }
 
     if (reqUrl.pathname === '/stream' || reqUrl.pathname.startsWith('/stream/')) {
       const target = streamOrigin + reqUrl.pathname + reqUrl.search;
@@ -58,13 +87,28 @@ export default {
 
     try {
       const target = vercelOrigin + reqUrl.pathname + reqUrl.search;
+      const isGet = request.method === 'GET' || request.method === 'HEAD';
       const isImmutable = reqUrl.pathname.startsWith('/_next/static/');
+      const isRscOrAction =
+        request.headers.has('rsc') ||
+        request.headers.has('next-router-state-tree') ||
+        request.headers.has('next-action');
+
+      let cfCache;
+      if (isImmutable) {
+        cfCache = { cacheEverything: true, cacheTtlByStatus: { '200-299': 31536000 } };
+      } else if (isGet && PUBLIC_API_CACHE_RE.test(reqUrl.pathname)) {
+        cfCache = { cacheEverything: true, cacheTtlByStatus: { '200-299': 120, '404': 10, '500-599': 0 } };
+      } else if (isGet && !isRscOrAction && !request.headers.has('authorization') && PUBLIC_HTML_CACHE_RE.test(reqUrl.pathname)) {
+        cfCache = { cacheEverything: true, cacheTtlByStatus: { '200-299': 60 } };
+      }
+
       const upstream = await fetch(target, {
         method: request.method,
         headers: forwardHeaders(request.headers, reqUrl.host),
-        body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
+        body: isGet ? undefined : request.body,
         redirect: 'manual',
-        ...(isImmutable ? { cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 31536000 } } } : {}),
+        ...(cfCache ? { cf: cfCache } : {}),
       });
 
       if (upstream.status >= 502 && env.NYANIME_WORKER) {

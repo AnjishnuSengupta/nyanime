@@ -142,6 +142,15 @@ export default {
       })
     }
 
+    if (lowerPath.endsWith('.srt')) {
+      const rawSrt = await res.text()
+      const vttText = 'WEBVTT\n\n' + rawSrt.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')
+      return new Response(vttText, {
+        status: 200,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'public, max-age=3600, s-maxage=3600' },
+      })
+    }
+
     const outHeaders = new Headers(CORS_HEADERS)
     for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
       const val = res.headers.get(h)

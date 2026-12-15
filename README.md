@@ -27,7 +27,7 @@
 
 <br/>
 
-NyAnime v4 (`main-v2`, default branch) is rebuilt from the ground up on **Next.js 16 App Router**, **React 19**, and edge-native runtime infrastructure. Inspired by physical cel-animation light tables, it replaces the legacy v3 SPA with dark ink (`#0D1014`) and warm paper (`#F1EFE9`) surfaces, multi-provider HLS playback, crowd-sourced skip timings, Cloud Firestore community threads, and terminal watch sync.
+NyAnime v4 (`main-v2`, default branch) is rebuilt from the ground up on **Next.js 16 App Router**, **React 19**, and edge-native runtime infrastructure. Inspired by physical cel-animation light tables, it replaces the legacy v3 SPA with dark ink (`#0D1014`) and warm paper (`#F1EFE9`) surfaces, multi-provider HLS playback, edge-synced **Watch Together** screening rooms, **Light Table Cel Frame Snap**, crowd-sourced skip timings, Cloud Firestore community threads, and terminal watch sync.
 
 ---
 
@@ -89,8 +89,18 @@ NyAnime v4 (`main-v2`, default branch) is rebuilt from the ground up on **Next.j
 - **Real AniSkip OP/ED Timings**: Queries `/api/anime/[anilistId]/skip-times` (`api.aniskip.com`) matched to episode duration for accurate per-anime Skip Intro & Skip Outro pills.
 - **Same-Origin Artwork & Subtitle Merging**: `/api/media` image proxy fallback paired with `jimaku.cc` and provider WebVTT subtitle tracks.
 
+### Watch Together Screening Room (Edge-Synced)
+
+- **Cloudflare Durable Object Sync**: Powered by SQLite-backed Durable Objects (`WatchRoom` & `RoomDirectory`) with WebSocket Hibernation and zero-wake heartbeat auto-responses so group screenings stay ultra-responsive inside free-tier limits.
+- **NTP Clock & Drift Compensation**: Lowest-RTT clock offset calibration paired with thresholded smooth playback-rate nudging (`0.95x` / `1.05x`), hard-seek resync, scheduled countdown launches, and toggleable **Host Only** vs **Open Peg Bar** control modes.
+- **Exposure Notes & Seekbar Ticks**: Pin timestamped comments (`Peak`, `Hype`, `Twist`, `Feels`, `Note`) that render as live cel overlays on the stage, clickable timeline heatmap ticks on the seek bar, and jump-to-frame bookmarks in the room drawer.
+- **Animator Ready Check & Quick Polls**: Verify everyone's buffer is synced before unpausing, launch instant room polls (`Sub vs Dub`, `Next Episode`, or custom questions), and react in one click with the **Quick Stamp** bar beneath the player.
+- **Instant Player & Lobby Launch**: Browse active public rooms at `/party` or launch a room directly from any episode's **Watch Party** control with automatic 6-hour idle cleanup.
+
 ### Community, Sync & Experience
 
+- **Light Table Cel Frame Snap**: Zero-server `<canvas>` screenshot tool (`Snap Frame` / `C` shortcut) that captures the current buffered frame with an embossed Light Table cel stamp (`NYANIME · TITLE · EP N · MM:SS`) as a downloadable PNG.
+- **1-Click Browse Moods & Binge Calculator**: Filter presets (`Cozy Night`, `Pure Sakuga`, `Mind-Bending`, `Top Movies`, `Airing Hot`) on `/browse` and live remaining binge / catch-up runtime calculations (`~Xh Ym`) in every series hero.
 - **Legitimate Cloud Firestore Comments**: Real-time public comment feeds (`comments/{animeId}/items`), threaded replies, optimistic likes, and owner deletion governed by `firestore.rules` and composite indexes.
 - **23 Curated Anime Character Avatars**: Selectable character portraits (`Naruto`, `Goku`, `Luffy`, `Levi`, `Rem`, etc.) synced directly to Firestore profiles and comments.
 - **Hybrid Auth & Local-First Library**: Email/password, Google OAuth, and password reset alongside local persistence for Watchlist (`Watching`, `Plan`, `Completed`), Favorites, Watch History, and live Airing Notifications.
@@ -130,9 +140,15 @@ Open `http://localhost:3000`.
 npm run build
 npm run start
 
-# Edge Worker build & deploy
+# Edge Worker builds & deploys
 npm run build:cf
 npm run deploy:cf
+npx wrangler deploy -c workers/watch-party/wrangler.jsonc
+npx wrangler deploy -c workers/stream-proxy/wrangler.jsonc
+
+# Test suites (unit, Durable Object lifecycle, multi-browser E2E)
+node --test tests/watch-party/do-worker.test.mjs
+node --test tests/watch-party/e2e.test.mjs
 ```
 
 ### Environment Variables
@@ -164,7 +180,7 @@ JIMAKU_API_TOKEN=your_jimaku_token
 | **Framework** | Next.js 16 (App Router, Turbopack), React 19, TypeScript 5 |
 | **Styling & Motion** | Tailwind CSS v4, Motion (`motion/react`), GSAP (`ScrollTrigger`), Lenis, Lucide Icons |
 | **Streaming & Media** | `hls.js`, Multi-provider resolvers (Anikoto, MegaPlay, ZokoAnime, JustAnime, Shiro, etc.), `/stream` proxy, AniSkip API, `jimaku.cc` |
-| **Edge Runtime** | `@opennextjs/cloudflare`, Custom DoH/DNS (`1.1.1.1`/`8.8.8.8`), Smart Placement |
+| **Edge Runtime & Sync** | Cloudflare Workers, SQLite Durable Objects (WebSocket Hibernation), `@opennextjs/cloudflare`, Custom Edge Stream Proxy |
 | **Data & Auth** | AniList GraphQL, AniZip & Jikan fallbacks, SWR, Firebase Auth 13, Cloud Firestore, Firebase Admin SDK 14 |
 
 ---

@@ -88,8 +88,10 @@ export default {
     }
 
     if (reqUrl.pathname === '/stream' || reqUrl.pathname.startsWith('/stream/')) {
-      // Offload legacy same-origin /stream hits to Vercel or Render via 307 so CF isn't invoked twice per chunk
-      const targetBase = reqUrl.searchParams.get('url')?.length % 2 === 0 ? vercelOrigin : renderOrigin;
+      // Offload legacy same-origin /stream hits to Vercel (subtitles/vtt or even hash) or Render via 307
+      const rawStreamTarget = reqUrl.searchParams.get('url') || '';
+      const isSubtitle = /\\.(?:vtt|srt)(?:\\?|$)/i.test(rawStreamTarget);
+      const targetBase = isSubtitle || rawStreamTarget.length % 2 === 0 ? vercelOrigin : renderOrigin;
       return Response.redirect(targetBase + reqUrl.pathname + reqUrl.search, 307);
     }
 

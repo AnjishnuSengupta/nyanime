@@ -408,7 +408,7 @@ export function PlayerShell({
     const seenUrls = new Set<string>()
     const unique: Array<{ lang: string; src: string }> = []
     for (const t of currentSource.tracks) {
-      const proxied = toProxiedStreamUrl(t.url, currentSource.headers, true)
+      const proxied = toProxiedStreamUrl(t.url, currentSource.headers, false)
       if (!proxied || seenUrls.has(proxied)) continue
       seenUrls.add(proxied)
       const baseLang = (t.lang || 'English').trim() || 'English'

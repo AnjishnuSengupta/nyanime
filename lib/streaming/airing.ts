@@ -83,31 +83,36 @@ export async function getNextEpisodeForId(rawId: string | number): Promise<NextE
   let resolvedMalId: number | null = null
 
   try {
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'User-Agent': 'NyAnime/4.0 (+https://www.nyanime.qd.je)',
+    }
+    const qById = `query($id: Int) { Media(id: $id, type: ANIME) { id idMal status nextAiringEpisode { airingAt episode } } }`
+    const qByMal = `query($idMal: Int) { Media(idMal: $idMal, type: ANIME) { id idMal status nextAiringEpisode { airingAt episode } } }`
+    let media: { idMal?: number; nextAiringEpisode?: { airingAt?: number; episode?: number } } | undefined
     const r = await providerFetch('https://graphql.anilist.co', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        query: `query($id: Int, $idMal: Int) {
-          byId: Media(id: $id, type: ANIME) {
-            id idMal status
-            nextAiringEpisode { airingAt episode }
-          }
-          byMal: Media(idMal: $idMal, type: ANIME) {
-            id idMal status
-            nextAiringEpisode { airingAt episode }
-          }
-        }`,
-        variables: { id: anilistId, idMal: anilistId },
-      }),
+      headers,
+      body: JSON.stringify({ query: qById, variables: { id: anilistId } }),
       timeoutMs: 5000,
     })
-    const d = (await r.json()) as {
-      data?: {
-        byId?: { idMal?: number; nextAiringEpisode?: { airingAt?: number; episode?: number } }
-        byMal?: { idMal?: number; nextAiringEpisode?: { airingAt?: number; episode?: number } }
+    if (r.ok) {
+      const d = (await r.json()) as { data?: { Media?: typeof media } }
+      media = d?.data?.Media
+    }
+    if (!media) {
+      const rm = await providerFetch('https://graphql.anilist.co', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ query: qByMal, variables: { idMal: anilistId } }),
+        timeoutMs: 5000,
+      }).catch(() => null)
+      if (rm?.ok) {
+        const dm = (await rm.json()) as { data?: { Media?: typeof media } }
+        media = dm?.data?.Media
       }
     }
-    const media = d?.data?.byId || d?.data?.byMal
     if (media?.idMal) resolvedMalId = media.idMal
     if (media?.nextAiringEpisode?.airingAt) {
       result.nextEpisode = media.nextAiringEpisode.episode ?? null
@@ -178,89 +183,140 @@ export async function getEpisodesForAnime(
     malId = cachedMap.data.malId
     episodeCount = cachedMap.data.episodeCount
   } else {
+    type AniListEpMedia = {
+      id?: number
+      idMal?: number | null
+      episodes?: number | null
+      status?: string
+      startDate?: { year?: number; month?: number; day?: number }
+      nextAiringEpisode?: { episode?: number }
+      airingSchedule?: { nodes?: Array<{ episode?: number }> }
+    }
     try {
+      const headers = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': 'NyAnime/4.0 (+https://www.nyanime.qd.je)',
+      }
+      const qById = `query($id: Int) { Media(id: $id, type: ANIME) { id idMal episodes status startDate { year month day } nextAiringEpisode { episode } airingSchedule(perPage: 50) { nodes { episode } } } }`
+      const qByMal = `query($idMal: Int) { Media(idMal: $idMal, type: ANIME) { id idMal episodes status startDate { year month day } nextAiringEpisode { episode } airingSchedule(perPage: 50) { nodes { episode } } } }`
+      let media: AniListEpMedia | undefined
       const r = await providerFetch('https://graphql.anilist.co', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          query: `query($id: Int, $idMal: Int) {
-            byId: Media(id: $id, type: ANIME) {
-              id idMal episodes status
-              startDate { year month day }
-              nextAiringEpisode { episode }
-            }
-            byMal: Media(idMal: $idMal, type: ANIME) {
-              id idMal episodes status
-              startDate { year month day }
-              nextAiringEpisode { episode }
-            }
-          }`,
-          variables: { id: numId, idMal: numId },
-        }),
+        headers,
+        body: JSON.stringify({ query: qById, variables: { id: numId } }),
         timeoutMs: 5000,
       })
-      const d = (await r.json()) as {
-        data?: {
-          byId?: {
-            id?: number
-            idMal?: number | null
-            episodes?: number | null
-            status?: string
-            startDate?: { year?: number; month?: number; day?: number }
-            nextAiringEpisode?: { episode?: number }
-          }
-          byMal?: {
-            id?: number
-            idMal?: number | null
-            episodes?: number | null
-            status?: string
-            startDate?: { year?: number; month?: number; day?: number }
-            nextAiringEpisode?: { episode?: number }
-          }
+      if (r.ok) {
+        const d = (await r.json()) as { data?: { Media?: AniListEpMedia } }
+        media = d?.data?.Media
+      }
+      if (!media) {
+        const rm = await providerFetch('https://graphql.anilist.co', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ query: qByMal, variables: { idMal: numId } }),
+          timeoutMs: 5000,
+        }).catch(() => null)
+        if (rm?.ok) {
+          const dm = (await rm.json()) as { data?: { Media?: AniListEpMedia } }
+          media = dm?.data?.Media
         }
       }
-      const media = d?.data?.byId || d?.data?.byMal
       if (media?.id) {
         canonicalId = String(media.id)
         malId = media.idMal ?? null
+        const maxSched = (media.airingSchedule?.nodes || []).reduce((mx, n) => Math.max(mx, n.episode || 0), 0)
         let count = media.episodes || 0
-        if (media.status === 'RELEASING') {
+        if (!count) {
           if (media.nextAiringEpisode?.episode) {
-            count = Math.max(0, media.nextAiringEpisode.episode - 1)
-          } else if (media.startDate?.year && media.startDate?.month && media.startDate?.day) {
+            count = media.nextAiringEpisode.episode
+          } else if (maxSched > 0) {
+            count = maxSched
+          } else if (media.status === 'RELEASING' && media.startDate?.year && media.startDate?.month && media.startDate?.day) {
             const start = new Date(media.startDate.year, media.startDate.month - 1, media.startDate.day)
             const diffDays = Math.floor(Math.abs(Date.now() - start.getTime()) / (1000 * 60 * 60 * 24))
-            const calc = Math.floor(diffDays / 7) + 1
-            count = Math.min(calc, media.episodes || 9999)
+            count = Math.max(1, Math.floor(diffDays / 7) + 1)
           }
         }
         episodeCount = count
       }
     } catch {
-      // Fallback to Jikan below
+      // Fallback to AniZip/Kitsu/Jikan below
+    }
+
+    if (episodeCount <= 0 || !malId) {
+      try {
+        const azr = await providerFetch(`https://api.ani.zip/mappings?anilist_id=${numId}`, { timeoutMs: 4500 })
+        if (azr.ok) {
+          const az = (await azr.json()) as {
+            episodeCount?: number
+            mappings?: { mal_id?: number; kitsu_id?: number }
+            episodes?: Record<string, unknown>
+          }
+          if (!malId && az.mappings?.mal_id) malId = az.mappings.mal_id
+          const maxAz = Object.keys(az.episodes || {})
+            .filter((k) => /^\d+$/.test(k))
+            .reduce((mx, k) => Math.max(mx, Number(k)), 0)
+          if (episodeCount <= 0) {
+            episodeCount = az.episodeCount || maxAz
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (episodeCount <= 0) {
+      try {
+        const kr = await providerFetch(
+          `https://kitsu.io/api/edge/mappings?filter%5BexternalSite%5D=anilist%2Fanime&filter%5BexternalId%5D=${numId}&include=item`,
+          { timeoutMs: 4500 }
+        )
+        if (kr.ok) {
+          const kd = (await kr.json()) as {
+            included?: Array<{ id?: string; attributes?: { episodeCount?: number | null; status?: string; startDate?: string } }>
+          }
+          const item = kd.included?.[0]
+          const kCount = item?.attributes?.episodeCount
+          if (typeof kCount === 'number' && kCount > 0) {
+            episodeCount = kCount
+          } else if (item?.id) {
+            const ker = await providerFetch(`https://kitsu.io/api/edge/anime/${item.id}/episodes?page%5Blimit%5D=1`, { timeoutMs: 4000 }).catch(() => null)
+            if (ker?.ok) {
+              const ked = (await ker.json()) as { meta?: { count?: number } }
+              if (ked.meta?.count && ked.meta.count > 0) episodeCount = ked.meta.count
+            }
+          }
+        }
+      } catch {
+        // Ignore
+      }
     }
 
     const jikanId = malId || numId
-    try {
-      const jr = await providerFetch(`https://api.jikan.moe/v4/anime/${jikanId}`, {
-        timeoutMs: 5000,
-      })
-      if (jr.ok) {
-        const jd = (await jr.json()) as {
-          data?: { episodes?: number | null; status?: string; airing?: boolean; aired?: { from?: string } }
+    if (episodeCount <= 0 && jikanId) {
+      try {
+        const jr = await providerFetch(`https://api.jikan.moe/v4/anime/${jikanId}`, {
+          timeoutMs: 4500,
+        })
+        if (jr.ok) {
+          const jd = (await jr.json()) as {
+            data?: { episodes?: number | null; status?: string; airing?: boolean; aired?: { from?: string } }
+          }
+          const isAiring = jd?.data?.status === 'Currently Airing' || jd?.data?.airing === true
+          const jikanEps = jd?.data?.episodes || 0
+          if (jikanEps > episodeCount) {
+            episodeCount = jikanEps
+          } else if (isAiring && episodeCount === 0 && jd?.data?.aired?.from) {
+            const start = new Date(jd.data.aired.from)
+            const diffDays = Math.floor(Math.abs(Date.now() - start.getTime()) / (1000 * 60 * 60 * 24))
+            episodeCount = Math.max(1, Math.floor(diffDays / 7) + 1)
+          }
         }
-        const isAiring = jd?.data?.status === 'Currently Airing' || jd?.data?.airing === true
-        const jikanEps = jd?.data?.episodes || 0
-        if (!isAiring && jikanEps > episodeCount) {
-          episodeCount = jikanEps
-        } else if (isAiring && episodeCount === 0 && jd?.data?.aired?.from) {
-          const start = new Date(jd.data.aired.from)
-          const diffDays = Math.floor(Math.abs(Date.now() - start.getTime()) / (1000 * 60 * 60 * 24))
-          episodeCount = Math.min(Math.floor(diffDays / 7) + 1, jikanEps || 9999)
-        }
+      } catch {
+        // Ignore
       }
-    } catch {
-      // Ignore
     }
 
     episodeCache.set(mappingKey, {

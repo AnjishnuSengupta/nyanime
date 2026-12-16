@@ -184,22 +184,21 @@ const failOpenHtml = `<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>NyAnime — Direct Light Table Mode</title>
+  <title>NyAnime</title>
   <link rel="icon" href="/favicon.ico" />
   <style>
     :root { color-scheme: dark; --bg: #0d1014; --card: #151a22; --border: #27303d; --text: #f1efe9; --muted: #98a2b3; --accent: #5b8cff; }
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
     header { position: sticky; top: 0; z-index: 20; backdrop-filter: blur(12px); background: rgba(13,16,20,0.88); border-bottom: 1px solid var(--border); padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; }
-    .badge { font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid rgba(91,140,255,0.45); background: rgba(91,140,255,0.12); color: #9fc0ff; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 18px; color: var(--text); text-decoration: none; letter-spacing: -0.02em; }
+    .brand em { font-style: normal; color: var(--accent); }
     .controls { display: flex; flex: 1; max-width: 520px; gap: 8px; align-items: center; }
     input { flex: 1; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); font-size: 14px; outline: none; }
     input:focus { border-color: var(--accent); }
     button, .btn { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); font-size: 13px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
     button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: #08101c; font-weight: 600; }
     main { max-width: 1280px; margin: 0 auto; padding: 24px 20px 64px; }
-    .notice { margin-bottom: 20px; padding: 12px 16px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; font-size: 13px; color: var(--muted); }
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 16px; }
     .card { display: flex; flex-direction: column; gap: 8px; text-decoration: none; color: inherit; cursor: pointer; }
     .poster { aspect-ratio: 2/3; border-radius: 8px; overflow: hidden; background: var(--card); border: 1px solid var(--border); }
@@ -208,7 +207,7 @@ const failOpenHtml = `<!DOCTYPE html>
     .meta { font-size: 12px; color: var(--muted); }
     .player-wrap { border-radius: 12px; overflow: hidden; border: 1px solid var(--border); background: #000; aspect-ratio: 16/9; max-height: 74vh; width: 100%; }
     video, iframe { width: 100%; height: 100%; border: 0; display: block; }
-    .ep-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 8px; margin-top: 16px; }
+    .ep-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px; margin-top: 16px; }
     .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
     h1 { font-size: 24px; margin: 0 0 12px; }
     h2 { font-size: 18px; margin: 24px 0 14px; }
@@ -217,21 +216,16 @@ const failOpenHtml = `<!DOCTYPE html>
 <body>
   <header>
     <a href="/" class="brand" id="home-link">
-      <span>NyAnime</span>
-      <span class="badge">Direct Backup Mode</span>
+      <span><em>Ny</em>Anime</span>
+      <span style="font-size:13px;font-weight:400;color:var(--muted)" lang="ja">ネコアニメ</span>
     </a>
     <form class="controls" id="search-form">
-      <input id="search-input" type="search" placeholder="Search anime (AniList / Vercel / Kitsu)..." />
+      <input id="search-input" type="search" placeholder="Search anime..." />
       <button type="submit" class="primary">Search</button>
     </form>
-    <a id="mirror-link" class="btn" href="https://nyanime-v2.vercel.app" rel="noopener">Full SSR Mirror ↗</a>
   </header>
   <main id="app">
-    <div class="notice">
-      <span>Running in Cloudflare Worker fail-open static mode via Vercel &amp; Render multi-cloud APIs — playback and browsing remain online.</span>
-      <a id="mirror-link-2" class="btn primary" href="https://nyanime-v2.vercel.app">Switch to Vercel Mirror</a>
-    </div>
-    <div id="content"><p class="meta">Loading anime catalog...</p></div>
+    <div id="content"><p class="meta">Loading catalog...</p></div>
   </main>
   <script>
     (function () {
@@ -240,9 +234,6 @@ const failOpenHtml = `<!DOCTYPE html>
       var ANILIST = 'https://graphql.anilist.co';
       var path = window.location.pathname || '/';
       var params = new URLSearchParams(window.location.search || '');
-      var fullMirror = VERCEL + path + window.location.search;
-      document.getElementById('mirror-link').href = fullMirror;
-      document.getElementById('mirror-link-2').href = fullMirror;
 
       var content = document.getElementById('content');
       var hlsScriptLoaded = false;
@@ -299,30 +290,59 @@ const failOpenHtml = `<!DOCTYPE html>
       }
 
       async function renderHomeOrBrowse(q) {
-        content.innerHTML = '<p class="meta">Fetching catalog from Vercel &amp; AniList...</p>';
+        content.innerHTML = '<p class="meta">Loading catalog...</p>';
         try {
           var items = await fetchBrowse(q);
           renderCards(items, q ? 'Search: ' + q : 'Trending Anime');
         } catch (err) {
-          content.innerHTML = '<p class="meta">Could not load catalog directly. <a class="btn primary" href="' + esc(fullMirror) + '">Open Vercel Mirror</a></p>';
+          content.innerHTML = '<p class="meta">Unable to load catalog right now. Please refresh in a moment.</p>';
         }
+      }
+
+      async function resolveEpisodeTotal(id, m) {
+        if (m && m.episodes && m.episodes > 0) return m.episodes;
+        var nextEp = m && m.nextAiringEpisode && m.nextAiringEpisode.episode ? m.nextAiringEpisode.episode : 0;
+        var sched = (m && m.airingSchedule && Array.isArray(m.airingSchedule.nodes)) ? m.airingSchedule.nodes : [];
+        var maxSched = 0;
+        for (var si = 0; si < sched.length; si++) {
+          if (sched[si] && sched[si].episode > maxSched) maxSched = sched[si].episode;
+        }
+        if (nextEp > 0 || maxSched > 0) return Math.max(nextEp, maxSched);
+        try {
+          var er = await fetch(VERCEL + '/api/anime/' + encodeURIComponent(id) + '/episodes');
+          if (er.ok) {
+            var ej = await er.json();
+            if (Array.isArray(ej.episodes) && ej.episodes.length) return ej.episodes.length;
+          }
+        } catch (e) {}
+        try {
+          var az = await fetch('https://api.ani.zip/mappings?anilist_id=' + encodeURIComponent(id)).then(function (r) { return r.ok ? r.json() : null; });
+          if (az && az.episodeCount) return az.episodeCount;
+        } catch (e) {}
+        return 0;
       }
 
       async function renderDetail(id) {
         content.innerHTML = '<p class="meta">Loading anime details...</p>';
         try {
-          var d = await queryAniList('query($id:Int){Media(id:$id,type:ANIME){id idMal title{english romaji native} coverImage{large} description(asHtml:false) episodes status seasonYear}}', { id: Number(id) });
+          var d = await queryAniList('query($id:Int){Media(id:$id,type:ANIME){id idMal title{english romaji native} coverImage{large} description(asHtml:false) episodes status seasonYear nextAiringEpisode{episode airingAt} airingSchedule(perPage:50){nodes{episode airingAt}}}}', { id: Number(id) });
           var m = d.Media;
           if (!m) throw new Error('Not found');
           var t = (m.title && (m.title.english || m.title.romaji)) || 'Anime #' + id;
-          var count = m.episodes || 12;
-          var html = '<h1>' + esc(t) + '</h1><p class="meta">' + esc(m.status || '') + ' · ' + esc(m.seasonYear || '') + '</p>'
+          document.title = t + ' · NyAnime';
+          var count = await resolveEpisodeTotal(id, m);
+          var html = '<h1>' + esc(t) + '</h1><p class="meta">' + esc(m.status || '') + (m.seasonYear ? ' · ' + esc(m.seasonYear) : '') + (count ? ' · ' + count + ' episodes' : '') + '</p>'
             + '<p style="max-width:780px;line-height:1.55;color:var(--muted)">' + esc(m.description || '') + '</p>'
-            + '<h2>Episodes</h2><div class="ep-grid">';
-          for (var ep = 1; ep <= Math.min(count, 200); ep++) {
-            html += '<a class="btn" href="/watch/' + esc(id) + '/' + ep + '">EP ' + ep + '</a>';
+            + '<h2>Episodes</h2>';
+          if (count > 0) {
+            html += '<div class="ep-grid">';
+            for (var ep = 1; ep <= Math.min(count, 2000); ep++) {
+              html += '<a class="btn" href="/watch/' + esc(id) + '/' + ep + '">EP ' + ep + '</a>';
+            }
+            html += '</div>';
+          } else {
+            html += '<p class="meta">No episodes listed yet. Check back once it starts airing.</p>';
           }
-          html += '</div>';
           content.innerHTML = html;
         } catch (err) {
           renderHomeOrBrowse('');
@@ -351,7 +371,7 @@ const failOpenHtml = `<!DOCTYPE html>
           + '<button type="button" id="btn-dub" class="' + (audio === 'dub' ? 'primary' : '') + '">Dub</button>'
           + '</div>'
           + '<h1 id="watch-title">Episode ' + esc(epNum) + '</h1>'
-          + '<div class="player-wrap" id="stage"><p style="padding:20px;color:#98a2b3">Resolving streams across Vercel &amp; Render...</p></div>'
+          + '<div class="player-wrap" id="stage"><p style="padding:20px;color:#98a2b3">Loading player...</p></div>'
           + '<div class="row" id="srv-row"></div>';
 
         document.getElementById('btn-sub').onclick = function () { renderWatch(id, epNum, 'sub'); };
@@ -440,7 +460,7 @@ const failOpenHtml = `<!DOCTYPE html>
           } catch (e) {}
         }
         if (!sources.length) {
-          stage.innerHTML = '<div style="padding:24px">No sources resolved. <a class="btn primary" href="' + esc(fullMirror) + '">Try Vercel Mirror</a></div>';
+          stage.innerHTML = '<div style="padding:24px;color:var(--muted)">No working stream found for this episode. Try switching Sub/Dub or another episode.</div>';
           return;
         }
         var currentIdx = 0;
@@ -449,7 +469,7 @@ const failOpenHtml = `<!DOCTYPE html>
           currentIdx = idx;
           var src = sources[idx];
           if (!src) {
-            stage.innerHTML = '<div style="padding:24px">All servers failed. <a class="btn primary" href="' + esc(fullMirror) + '">Open Vercel Mirror</a></div>';
+            stage.innerHTML = '<div style="padding:24px;color:var(--muted)">All servers exhausted. Retry or switch Sub/Dub.</div>';
             return;
           }
           var btns = srvRow.querySelectorAll('button');

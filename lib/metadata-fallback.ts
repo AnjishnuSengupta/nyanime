@@ -425,10 +425,38 @@ export async function fallbackGetAnime(id: number): Promise<MediaDetail | null> 
 
     const incMap = buildIncludedMap(kitsuDetail?.included)
     const mappedKitsu = kitsuDetail?.data ? mapKitsuItem(kitsuDetail.data, incMap) : null
+    const resolvedMalForJikan = Number(malIdFromZip || mappedKitsu?.idMal || 0)
     const jikanFallback =
-      !mappedKitsu && (malIdFromZip || aniZip?.mappings?.mal_id)
-        ? await fetchJikanFallback(Number(malIdFromZip || aniZip?.mappings?.mal_id))
+      (!mappedKitsu || !mappedKitsu.episodes) && resolvedMalForJikan > 0
+        ? await fetchJikanFallback(resolvedMalForJikan)
         : null
+
+    let kitsuEpisodeCount: number | null = null
+    if (!aniZip?.episodeCount && !mappedKitsu?.episodes && !jikanFallback?.episodes && kitsuId) {
+      const kitsuEpsRes = await fetchJson<{
+        meta?: { count?: number }
+        data?: Array<{ attributes?: { number?: number; canonicalTitle?: string; airdate?: string; length?: number; synopsis?: string } }>
+      }>(`${KITSU_BASE}/anime/${kitsuId}/episodes?page%5Blimit%5D=20`, 4500).catch(() => null)
+      if (kitsuEpsRes?.meta?.count && kitsuEpsRes.meta.count > 0) {
+        kitsuEpisodeCount = kitsuEpsRes.meta.count
+      } else if (kitsuEpsRes?.data?.length) {
+        kitsuEpisodeCount = kitsuEpsRes.data.length
+      }
+      if (kitsuEpsRes?.data?.length && !Object.keys(episodeDetails).length) {
+        for (const row of kitsuEpsRes.data) {
+          const num = row.attributes?.number
+          if (num && num > 0 && !episodeDetails[num]) {
+            const ts = row.attributes?.airdate ? Math.floor(new Date(row.attributes.airdate).getTime() / 1000) : null
+            episodeDetails[num] = {
+              title: row.attributes?.canonicalTitle || null,
+              brief: row.attributes?.synopsis || null,
+              thumbnail: null,
+              airedAt: ts && Number.isFinite(ts) ? ts : null,
+            }
+          }
+        }
+      }
+    }
 
     const firstRawEp = aniZip?.episodes?.['1']
     const baseTitle = {
@@ -452,10 +480,9 @@ export async function fallbackGetAnime(id: number): Promise<MediaDetail | null> 
     const epEntries = Object.entries(episodeDetails)
       .map(([n, info]) => ({ num: Number(n), info }))
       .sort((a, b) => a.num - b.num)
+    const maxEpDetail = epEntries.reduce((mx, e) => Math.max(mx, e.num), 0)
 
-    const streamingEpisodes = epEntries.length
-      ? []
-      : []
+    const streamingEpisodes: Array<{ title: string | null; thumbnail: string | null }> = []
 
     const airingNodes = epEntries
       .filter((e) => e.info.airedAt)
@@ -479,7 +506,12 @@ export async function fallbackGetAnime(id: number): Promise<MediaDetail | null> 
         mappedKitsu?.description || jikanFallback?.description || episodeDetails[1]?.brief || firstRawEp?.overview || null,
       genres: mappedKitsu?.genres?.length ? mappedKitsu.genres : (jikanFallback?.genres || []),
       averageScore: mappedKitsu?.averageScore ?? jikanFallback?.averageScore ?? null,
-      episodes: aniZip?.episodeCount ?? mappedKitsu?.episodes ?? jikanFallback?.episodes ?? (epEntries.length || null),
+      episodes:
+        aniZip?.episodeCount ??
+        mappedKitsu?.episodes ??
+        jikanFallback?.episodes ??
+        kitsuEpisodeCount ??
+        (maxEpDetail || null),
       duration: mappedKitsu?.duration ?? jikanFallback?.duration ?? firstRawEp?.runtime ?? 24,
       status: mappedKitsu?.status ?? jikanFallback?.status ?? 'RELEASING',
       season: mappedKitsu?.season ?? jikanFallback?.season ?? null,

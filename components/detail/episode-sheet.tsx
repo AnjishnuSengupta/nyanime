@@ -214,6 +214,7 @@ export function EpisodeSheet({
                     {ep.aired ? (
                       <Link
                         href={`/watch/${animeId}/${ep.number}`}
+                        prefetch={false}
                         aria-current={isCurrent ? 'page' : undefined}
                         className={cn(cls, 'transition-colors hover:bg-ink-1')}
                       >
@@ -233,6 +234,7 @@ export function EpisodeSheet({
               <motion.li layout="position" key={ep.number} id={`ep-${animeId}-${ep.number}`}>
                 <Link
                   href={ep.aired ? `/watch/${animeId}/${ep.number}` : '#'}
+                  prefetch={false}
                   aria-disabled={!ep.aired}
                   className={cn('press group flex flex-col gap-2', !ep.aired && 'pointer-events-none opacity-60')}
                 >

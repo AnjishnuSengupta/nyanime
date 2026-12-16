@@ -8,6 +8,7 @@ import {
   fetchAniZipEpisodeDetails,
 } from './metadata-fallback'
 import { IS_WORKERD } from './streaming/net'
+import { getEpisodesForAnime } from './streaming/airing'
 import { providerFetch } from './streaming/providers/http'
 import type { AiringItem, Episode, Media, MediaDetail } from './types'
 
@@ -229,6 +230,24 @@ export async function getAiring(days = 7): Promise<AiringItem[]> {
   return fallbackGetAiring()
 }
 
+async function enrichEpisodeCount(media: MediaDetail | null): Promise<MediaDetail | null> {
+  if (!media) return null
+  if (
+    (!media.episodes || media.episodes <= 0) &&
+    !media.nextAiringEpisode &&
+    !media.airingSchedule.nodes.length &&
+    !media.streamingEpisodes.length &&
+    (!media.episodeDetails || !Object.keys(media.episodeDetails).length) &&
+    media.status !== 'NOT_YET_RELEASED'
+  ) {
+    const extra = await getEpisodesForAnime(String(media.id), 'sub').catch(() => null)
+    if (extra?.episodes?.length) {
+      media.episodes = extra.episodes.length
+    }
+  }
+  return media
+}
+
 export async function getAnime(id: number): Promise<MediaDetail | null> {
   try {
     const [data, aniZipExtra] = await Promise.all([
@@ -262,10 +281,14 @@ export async function getAnime(id: number): Promise<MediaDetail | null> {
       fetchAniZipEpisodeDetails(id).catch(() => null),
     ])
     if (!data.Media) return null
-    return {
+    const media: MediaDetail = {
       ...data.Media,
       episodeDetails: aniZipExtra?.episodeDetails,
     }
+    if (!media.episodes && aniZipExtra?.aniZip?.episodeCount) {
+      media.episodes = aniZipExtra.aniZip.episodeCount
+    }
+    return enrichEpisodeCount(media)
   } catch (err) {
     if (err instanceof Error && err.message.includes('Not Found')) return null
     try {
@@ -279,8 +302,9 @@ export async function getAnime(id: number): Promise<MediaDetail | null> {
       )
       if (lite.Media) {
         const aniZipExtra = await fetchAniZipEpisodeDetails(id).catch(() => null)
-        return {
+        return enrichEpisodeCount({
           ...lite.Media,
+          episodes: lite.Media.episodes ?? aniZipExtra?.aniZip?.episodeCount ?? null,
           source: null,
           streamingEpisodes: [],
           episodeDetails: aniZipExtra?.episodeDetails,
@@ -288,32 +312,41 @@ export async function getAnime(id: number): Promise<MediaDetail | null> {
           relations: { edges: [] },
           recommendations: { nodes: [] },
           airingSchedule: { nodes: [] },
-        }
+        })
       }
     } catch {
       // Fall through to Kitsu/AniZip/Jikan fallback
     }
-    return fallbackGetAnime(id)
+    return enrichEpisodeCount(await fallbackGetAnime(id))
   }
 }
 
 export function buildEpisodes(m: MediaDetail): Episode[] {
   const nowSec = Math.floor(Date.now() / 1000)
   const airedCount = m.nextAiringEpisode ? m.nextAiringEpisode.episode - 1 : null
-  const aniZipCount = m.episodeDetails ? Object.keys(m.episodeDetails).length : 0
-  const total =
-    m.episodes ?? (m.nextAiringEpisode ? m.nextAiringEpisode.episode : Math.max(m.streamingEpisodes.length, aniZipCount)) ?? 0
+  const maxAniZipEp = m.episodeDetails
+    ? Object.keys(m.episodeDetails)
+        .map(Number)
+        .filter((n) => Number.isInteger(n) && n > 0)
+        .reduce((mx, n) => Math.max(mx, n), 0)
+    : 0
+  const maxSchedEp = m.airingSchedule.nodes.reduce((mx, n) => Math.max(mx, n.episode || 0), 0)
 
   const titles = new Map<number, { title: string | null; thumbnail: string | null }>()
+  let maxStreamEp = m.streamingEpisodes.length
   for (const ep of m.streamingEpisodes) {
     const match = ep.title?.match(/^Episode\s+(\d+)\s*[-:]\s*(.+)$/i)
     if (match) {
       const num = Number(match[1])
+      if (num > maxStreamEp) maxStreamEp = num
       if (!titles.has(num)) {
         titles.set(num, { title: match[2].trim(), thumbnail: ep.thumbnail })
       }
     }
   }
+  const total =
+    (m.episodes && m.episodes > 0 ? m.episodes : null) ??
+    Math.max(m.nextAiringEpisode?.episode ?? 0, maxSchedEp, maxAniZipEp, maxStreamEp)
   const airTimes = new Map(m.airingSchedule.nodes.map((n) => [n.episode, n.airingAt]))
 
   return Array.from({ length: total }, (_, i) => {

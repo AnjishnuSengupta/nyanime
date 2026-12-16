@@ -11,14 +11,34 @@ if (fs.existsSync(publicDir)) {
   fs.cpSync(publicDir, outDir, { recursive: true })
 }
 
+// Exclude static public files and static build chunks from invoking _worker.js
+const routesConfig = {
+  version: 1,
+  include: ['/*'],
+  exclude: [
+    '/_next/static/*',
+    '/screenshots/*',
+    '/icon*',
+    '/apple-icon*',
+    '/favicon.ico',
+    '/og-image.png',
+    '/placeholder*',
+    '/manifest.webmanifest',
+    '/sw.js',
+    '/instagram-badge.svg',
+    '/robots.txt',
+    '/sitemap.xml',
+  ],
+}
+fs.writeFileSync(path.join(outDir, '_routes.json'), JSON.stringify(routesConfig, null, 2), 'utf8')
+
 // Thin Cloudflare Pages router (<0.4ms CPU):
+// - Static assets excluded via _routes.json (0 Worker invocations)
+// - caches.default Edge Cache for HTML & public GET APIs (cuts SSR/API invocations & DB hits)
 // - apex nyanime.qd.je -> https://www.nyanime.qd.je (308 redirect)
-// - /party-api*        -> nyanime-watch-party Worker (HTTP + WebSocket Durable Object rooms)
-// - /stream*           -> nyanime-stream-edge Worker (zero Vercel/Render bandwidth burn)
-// - static assets      -> Cloudflare Pages ASSETS CDN (0ms CPU)
-// - public cacheable   -> Cloudflare edge cache (cuts Vercel SSR/API CPU bursts)
-// - SSR / API routes   -> Vercel Next.js 16 (real ISR, no 10ms CPU cap), with NYANIME_WORKER failover
+// - /stream* fallback -> direct 307 redirect to multi-cloud pool (zero 2x Worker chains)
 const workerSource = `const DEFAULT_VERCEL_ORIGIN = 'https://nyanime-v2.vercel.app';
+const DEFAULT_RENDER_ORIGIN = 'https://nyanime-5nwv.onrender.com';
 const DEFAULT_STREAM_ORIGIN = 'https://nyanime-stream-edge.anjishnusengupta947.workers.dev';
 const DEFAULT_PARTY_ORIGIN = 'https://nyanime-watch-party.anjishnusengupta947.workers.dev';
 const STATIC_ASSET_RE = /^\\/(?:screenshots\\/|sw\\.js$|manifest\\.webmanifest$|og-image\\.png$|instagram-badge\\.svg$|placeholder[-a-z]*\\.(?:jpg|png|svg)$|icon[^/]*\\.png$|icon\\.svg$|apple-icon\\.png$|favicon\\.ico$)/;
@@ -38,13 +58,14 @@ function forwardHeaders(srcHeaders, publicHost) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const reqUrl = new URL(request.url);
     if (reqUrl.hostname === 'nyanime.qd.je') {
       return Response.redirect('https://www.nyanime.qd.je' + reqUrl.pathname + reqUrl.search, 308);
     }
 
     const vercelOrigin = (env.VERCEL_ORIGIN || DEFAULT_VERCEL_ORIGIN).replace(/\\/+$/, '');
+    const renderOrigin = (env.RENDER_ORIGIN || DEFAULT_RENDER_ORIGIN).replace(/\\/+$/, '');
     const streamOrigin = (env.STREAM_ORIGIN || DEFAULT_STREAM_ORIGIN).replace(/\\/+$/, '');
     const partyOrigin = (env.PARTY_ORIGIN || DEFAULT_PARTY_ORIGIN).replace(/\\/+$/, '');
 
@@ -67,17 +88,9 @@ export default {
     }
 
     if (reqUrl.pathname === '/stream' || reqUrl.pathname.startsWith('/stream/')) {
-      const target = streamOrigin + reqUrl.pathname + reqUrl.search;
-      try {
-        return await fetch(target, {
-          method: request.method,
-          headers: forwardHeaders(request.headers, reqUrl.host),
-          redirect: 'manual',
-        });
-      } catch {
-        if (env.NYANIME_WORKER) return env.NYANIME_WORKER.fetch(request);
-        return new Response('Stream edge unreachable', { status: 502 });
-      }
+      // Offload legacy same-origin /stream hits to Vercel or Render via 307 so CF isn't invoked twice per chunk
+      const targetBase = reqUrl.searchParams.get('url')?.length % 2 === 0 ? vercelOrigin : renderOrigin;
+      return Response.redirect(targetBase + reqUrl.pathname + reqUrl.search, 307);
     }
 
     if (env.ASSETS && STATIC_ASSET_RE.test(reqUrl.pathname) && (request.method === 'GET' || request.method === 'HEAD')) {
@@ -85,28 +98,40 @@ export default {
       if (assetRes.status !== 404) return assetRes;
     }
 
+    const isGet = request.method === 'GET';
+    const isImmutable = reqUrl.pathname.startsWith('/_next/static/');
+    const isRscOrAction =
+      request.headers.has('rsc') ||
+      request.headers.has('next-router-state-tree') ||
+      request.headers.has('next-action');
+
+    const cacheTtl = isImmutable
+      ? 31536000
+      : isGet && PUBLIC_API_CACHE_RE.test(reqUrl.pathname)
+      ? 180
+      : isGet && !isRscOrAction && !request.headers.has('authorization') && PUBLIC_HTML_CACHE_RE.test(reqUrl.pathname)
+      ? 120
+      : 0;
+
+    const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+    const cacheKey = cacheTtl > 0 ? new Request(reqUrl.origin + reqUrl.pathname + reqUrl.search, { method: 'GET' }) : null;
+
+    if (edgeCache && cacheKey) {
+      const hit = await edgeCache.match(cacheKey);
+      if (hit) return hit;
+    }
+
     try {
       const target = vercelOrigin + reqUrl.pathname + reqUrl.search;
-      const isGet = request.method === 'GET' || request.method === 'HEAD';
-      const isImmutable = reqUrl.pathname.startsWith('/_next/static/');
-      const isRscOrAction =
-        request.headers.has('rsc') ||
-        request.headers.has('next-router-state-tree') ||
-        request.headers.has('next-action');
-
       let cfCache;
-      if (isImmutable) {
-        cfCache = { cacheEverything: true, cacheTtlByStatus: { '200-299': 31536000 } };
-      } else if (isGet && PUBLIC_API_CACHE_RE.test(reqUrl.pathname)) {
-        cfCache = { cacheEverything: true, cacheTtlByStatus: { '200-299': 120, '404': 10, '500-599': 0 } };
-      } else if (isGet && !isRscOrAction && !request.headers.has('authorization') && PUBLIC_HTML_CACHE_RE.test(reqUrl.pathname)) {
-        cfCache = { cacheEverything: true, cacheTtlByStatus: { '200-299': 60 } };
+      if (cacheTtl > 0) {
+        cfCache = { cacheEverything: true, cacheTtlByStatus: { '200-299': cacheTtl } };
       }
 
       const upstream = await fetch(target, {
         method: request.method,
         headers: forwardHeaders(request.headers, reqUrl.host),
-        body: isGet ? undefined : request.body,
+        body: isGet || request.method === 'HEAD' ? undefined : request.body,
         redirect: 'manual',
         ...(cfCache ? { cf: cfCache } : {}),
       });
@@ -125,6 +150,20 @@ export default {
           headers: patched,
         });
       }
+
+      if (edgeCache && cacheKey && upstream.status === 200) {
+        const cachedHeaders = new Headers(upstream.headers);
+        cachedHeaders.set('Cache-Control', 'public, max-age=' + cacheTtl);
+        const cloneForCache = new Response(upstream.clone().body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: cachedHeaders,
+        });
+        if (ctx && typeof ctx.waitUntil === 'function') {
+          ctx.waitUntil(edgeCache.put(cacheKey, cloneForCache));
+        }
+      }
+
       return upstream;
     } catch {
       if (env.NYANIME_WORKER) return env.NYANIME_WORKER.fetch(request);

@@ -1,9 +1,10 @@
 'use client'
 
 import { useEffect } from 'react'
+import { fetchPool } from '@/lib/cloud-pool'
 import { getUserSnapshot, userActions } from '@/lib/user-store'
 
-const CHECK_INTERVAL_MS = 5 * 60 * 1000
+const CHECK_INTERVAL_MS = 15 * 60 * 1000
 const NOTIFIED_EPISODES_KEY = 'nyanime.notifiedEpisodes'
 
 function loadNotifiedMap(): Record<string, number> {
@@ -80,7 +81,8 @@ export function EpisodeReleaseNotifier() {
 
       const ids = watching.map((w) => w.id).slice(0, 50)
       try {
-        const res = await fetch(`/api/anime/next-episode-batch?ids=${ids.join(',')}`, {
+        const res = await fetchPool(`/api/anime/next-episode-batch?ids=${ids.join(',')}`, {
+          kind: 'next-only',
           signal: controller.signal,
         })
         if (!res.ok) return

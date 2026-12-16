@@ -18,16 +18,13 @@ export function getWatchPartyHttpBase(): string {
   const envUrl = process.env.NEXT_PUBLIC_WATCH_PARTY_URL?.trim()
   if (envUrl) return envUrl.replace(/\/+$/, '')
   if (typeof window !== 'undefined') {
-    const { hostname, origin } = window.location
+    const { hostname } = window.location
     if (hostname === 'localhost' || hostname === '127.0.0.1') {
       return 'http://127.0.0.1:8787'
     }
-    // Vercel serverless functions cannot upgrade WebSockets; connect directly to the Cloudflare Durable Object Worker
-    if (hostname.endsWith('.vercel.app') || hostname.endsWith('.onrender.com')) {
-      return FALLBACK_CLOUDFLARE_PARTY_URL
-    }
-    // On Cloudflare Pages (e.g. www.nyanime.qd.je / *.pages.dev), route same-origin via /party-api edge proxy
-    return `${origin}/party-api`
+    // Connect directly to the Watch Party Durable Object Worker across Vercel, Render, and Cloudflare Pages
+    // so HTTP and WebSocket calls do not double-hop through the Cloudflare Pages _worker.js router.
+    return FALLBACK_CLOUDFLARE_PARTY_URL
   }
   return ''
 }

@@ -32,6 +32,7 @@ import {
 import { Crosshairs } from '@/components/cel/motifs'
 import { ExposureNotesOverlay } from '@/components/party/exposure-notes-overlay'
 import { createPartyRoom } from '@/lib/party/client'
+import { fetchPool } from '@/lib/cloud-pool'
 import type { PartyPlayerBridge } from '@/lib/party/bridge'
 import {
   fetchPlaybackSources,
@@ -234,7 +235,10 @@ export function PlayerShell({
     if (malId) qs.set('malId', String(malId))
     if (initialLen > 0) qs.set('episodeLength', String(initialLen))
 
-    fetch(`/api/anime/${animeId}/skip-times?${qs.toString()}`, { signal: controller.signal })
+    fetchPool(`/api/anime/${animeId}/skip-times?${qs.toString()}`, {
+      kind: 'next-only',
+      signal: controller.signal,
+    })
       .then((r) =>
         r.ok
           ? (r.json() as Promise<{ intro?: { start: number; end: number } | null; outro?: { start: number; end: number } | null }>)
@@ -265,7 +269,10 @@ export function PlayerShell({
     })
     if (malId) qs.set('malId', String(malId))
 
-    fetch(`/api/anime/${animeId}/skip-times?${qs.toString()}`, { signal: controller.signal })
+    fetchPool(`/api/anime/${animeId}/skip-times?${qs.toString()}`, {
+      kind: 'next-only',
+      signal: controller.signal,
+    })
       .then((r) =>
         r.ok
           ? (r.json() as Promise<{ intro?: { start: number; end: number } | null; outro?: { start: number; end: number } | null }>)

@@ -282,7 +282,7 @@ export async function GET(req: NextRequest) {
 
   let workingReferer = referer
   let cachedM3U8Buf: Buffer | null = null
-  let viaRelay = target.hostname === 'backend.nyanime.qzz.io'
+  let viaRelay = target.hostname === 'nyanime-5nwv.onrender.com'
 
   const tryRelayFallback = async () => {
     if (viaRelay) return null
@@ -291,7 +291,7 @@ export async function GET(req: NextRequest) {
       const relayHeadersB64 = Buffer.from(
         JSON.stringify({ ...safeCustomHeaders, Referer: workingReferer })
       ).toString('base64')
-      const relayTarget = `https://backend.nyanime.qzz.io/stream?url=${encodeURIComponent(target.toString())}&h=${encodeURIComponent(relayHeadersB64)}`
+      const relayTarget = `https://nyanime-5nwv.onrender.com/stream?url=${encodeURIComponent(target.toString())}&h=${encodeURIComponent(relayHeadersB64)}`
       const relayReqHeaders: Record<string, string> = {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
@@ -482,8 +482,8 @@ export async function GET(req: NextRequest) {
 
     const rewriteUri = (uri: string): string => {
       if (uri.startsWith('/stream?')) return uri
-      if (uri.startsWith('https://backend.nyanime.qzz.io/stream?')) {
-        return uri.slice('https://backend.nyanime.qzz.io'.length)
+      if (uri.startsWith('https://nyanime-5nwv.onrender.com/stream?')) {
+        return uri.slice('https://nyanime-5nwv.onrender.com'.length)
       }
       return `${proxyBase}url=${encodeURIComponent(toAbsolute(uri))}&h=${headersB64}`
     }

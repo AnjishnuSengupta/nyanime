@@ -90,7 +90,7 @@ export async function GET(
     if (uniqueDirectSources.length === 0) {
       try {
         const relayRes = await fetch(
-          `https://backend.nyanime.qzz.io/api/anime/${encodeURIComponent(anilistId)}/playback?${sp.toString()}`,
+          `https://nyanime-5nwv.onrender.com/api/anime/${encodeURIComponent(anilistId)}/playback?${sp.toString()}`,
           { signal: AbortSignal.timeout(7000), cache: 'no-store' }
         )
         if (relayRes.ok) {
@@ -107,7 +107,7 @@ export async function GET(
                 ? (raw.headers as Record<string, string>)
                 : {}
             try {
-              const parsed = new URL(unwrappedUrl, 'https://backend.nyanime.qzz.io')
+              const parsed = new URL(unwrappedUrl, 'https://nyanime-5nwv.onrender.com')
               if (parsed.pathname === '/stream' && parsed.searchParams.get('url')) {
                 unwrappedUrl = parsed.searchParams.get('url')!
                 const hParam = parsed.searchParams.get('h')

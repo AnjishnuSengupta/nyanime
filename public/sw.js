@@ -5,7 +5,7 @@
  * - App shell navigations: network-first
  */
 
-const CACHE_VERSION = 'v4';
+const CACHE_VERSION = 'v5';
 const STATIC_CACHE = `nyanime-static-${CACHE_VERSION}`;
 
 const NO_CACHE_PATTERNS = [

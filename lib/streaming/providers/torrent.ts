@@ -7,7 +7,7 @@ export const name = 'torrent'
 export const tier = 3
 
 const TORRENT_BACKEND_URL = (
-  process.env.TORRENT_BACKEND_URL || 'https://backend.nyanime.qzz.io'
+  process.env.TORRENT_BACKEND_URL || 'https://nyanime-5nwv.onrender.com'
 ).replace(/\/+$/, '')
 
 const TORRENT_TRACKERS = [

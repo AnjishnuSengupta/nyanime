@@ -3,24 +3,27 @@
 import { useEffect, useState } from 'react'
 import useSWR from 'swr'
 import { Star } from 'lucide-react'
+import { fetchPool } from '@/lib/cloud-pool'
 import { cn } from '@/lib/utils'
 
 const GITHUB_REPO_URL = 'https://github.com/AnjishnuSengupta/nyanime'
+const GITHUB_API_URL = 'https://api.github.com/repos/AnjishnuSengupta/nyanime'
 const STORAGE_KEY = 'nyanime:github-stars:v1'
+const STARS_FRESH_MS = 15 * 60_000
 
 interface CachedStars {
   count: number
   updatedAt: number
 }
 
-function readCachedStars(): number | null {
+function readCachedStars(): CachedStars | null {
   if (typeof window === 'undefined') return null
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<CachedStars>
     if (typeof parsed.count === 'number' && Number.isFinite(parsed.count) && parsed.count >= 0) {
-      return parsed.count
+      return { count: parsed.count, updatedAt: Number(parsed.updatedAt) || 0 }
     }
   } catch {
     // Ignore storage errors
@@ -37,15 +40,38 @@ function writeCachedStars(count: number): void {
   }
 }
 
-async function fetchStars(url: string): Promise<number | null> {
-  const res = await fetch(url)
-  if (!res.ok) return null
-  const data = (await res.json()) as { stars?: unknown }
-  if (typeof data.stars === 'number' && Number.isFinite(data.stars) && data.stars >= 0) {
-    writeCachedStars(data.stars)
-    return data.stars
+async function fetchStars(): Promise<number | null> {
+  const cached = readCachedStars()
+  if (cached && Date.now() - cached.updatedAt < STARS_FRESH_MS) {
+    return cached.count
   }
-  return null
+
+  // Query GitHub public API directly from the client to avoid consuming Cloudflare/Vercel server requests
+  try {
+    const ghRes = await fetch(GITHUB_API_URL, { headers: { Accept: 'application/vnd.github+json' } })
+    if (ghRes.ok) {
+      const gh = (await ghRes.json()) as { stargazers_count?: unknown }
+      if (typeof gh.stargazers_count === 'number' && Number.isFinite(gh.stargazers_count)) {
+        writeCachedStars(gh.stargazers_count)
+        return gh.stargazers_count
+      }
+    }
+  } catch {
+    // Fall back to Vercel /api/github-stars below
+  }
+
+  try {
+    const res = await fetchPool('/api/github-stars', { kind: 'next-only' })
+    if (!res.ok) return cached?.count ?? null
+    const data = (await res.json()) as { stars?: unknown }
+    if (typeof data.stars === 'number' && Number.isFinite(data.stars) && data.stars >= 0) {
+      writeCachedStars(data.stars)
+      return data.stars
+    }
+  } catch {
+    // Keep cached fallback cleanly
+  }
+  return cached?.count ?? null
 }
 
 function formatStarCount(count: number): string {
@@ -60,13 +86,13 @@ export function GitHubStarButton({ className }: { className?: string }) {
   const [cachedCount, setCachedCount] = useState<number | null>(null)
 
   useEffect(() => {
-    setCachedCount(readCachedStars())
+    setCachedCount(readCachedStars()?.count ?? null)
   }, [])
 
-  const { data: liveCount } = useSWR<number | null>('/api/github-stars', fetchStars, {
-    dedupingInterval: 60_000,
-    refreshInterval: 5 * 60_000,
-    revalidateOnFocus: true,
+  const { data: liveCount } = useSWR<number | null>('github-stars-direct', fetchStars, {
+    dedupingInterval: STARS_FRESH_MS,
+    refreshInterval: 0,
+    revalidateOnFocus: false,
     shouldRetryOnError: false,
   })
 

@@ -2,6 +2,13 @@
  * Client-side streaming & proxy URL builder and playback source orchestrator.
  */
 import { reportContentBlocked } from './shield'
+import {
+  CLOUD_ORIGINS,
+  fetchPool,
+  getStreamProxyOrigins,
+  markOriginUnhealthy,
+  warmRenderBackend as warmRenderPool,
+} from '@/lib/cloud-pool'
 
 export interface ClientSubtitleTrack {
   lang: string
@@ -25,13 +32,18 @@ export interface ClientStreamSource {
 
 function getApiBase(): string {
   const configured = process.env.NEXT_PUBLIC_API_URL?.trim()
-  return configured ? configured.replace(/\/+$/, '') : ''
+  if (configured) return configured.replace(/\/+$/, '')
+  if (typeof window !== 'undefined') {
+    const h = window.location.hostname
+    if (h === 'localhost' || h === '127.0.0.1') return ''
+  }
+  return CLOUD_ORIGINS.vercel
 }
 
 function getProxyBase(): string {
   const configured = process.env.NEXT_PUBLIC_STREAM_PROXY_URL?.trim()
   if (configured) return configured.replace(/\/+$/, '')
-  return getApiBase()
+  return getStreamProxyOrigins()[0] ?? ''
 }
 
 function encodeBase64Utf8(obj: unknown): string {
@@ -141,15 +153,10 @@ interface RawBackendPlaybackResponse {
   tracks?: Array<{ lang?: string; label?: string; url?: string; file?: string }>
 }
 
-const RELAY_BACKEND_BASE = 'https://backend.nyanime.qzz.io'
-let lastWarmAt = 0
+const RELAY_BACKEND_BASE = CLOUD_ORIGINS.render
 
 export function warmRelayBackend(): void {
-  if (typeof window === 'undefined') return
-  const now = Date.now()
-  if (now - lastWarmAt < 4 * 60 * 1000) return
-  lastWarmAt = now
-  fetch(`${RELAY_BACKEND_BASE}/api/health`, { mode: 'no-cors', keepalive: true }).catch(() => {})
+  warmRenderPool()
 }
 
 function unwrapRelayStreamUrl(rawUrl: string, rawHeaders?: Record<string, string>) {
@@ -188,31 +195,36 @@ export async function fetchPlaybackSources(
   if (params.malId) qs.set('malId', String(params.malId))
   if (params.totalEpisodes) qs.set('totalEpisodes', String(params.totalEpisodes))
 
-  const base = getApiBase()
-  const endpoints = [`${base}/api/anime/${params.anilistId}/playback?${qs.toString()}`]
-  if (!base.includes('backend.nyanime.qzz.io')) {
-    endpoints.push(`${RELAY_BACKEND_BASE}/api/anime/${params.anilistId}/playback?${qs.toString()}`)
-  }
-
+  const playbackPath = `/api/anime/${params.anilistId}/playback?${qs.toString()}`
   let data: RawBackendPlaybackResponse | null = null
   let lastErr: unknown = null
-  let fromRelay = false
+  let sourceOrigin = ''
 
-  for (let i = 0; i < endpoints.length; i++) {
-    try {
-      const res = await fetch(endpoints[i], { signal: params.signal })
-      if (!res.ok) {
-        lastErr = new Error(`Playback HTTP ${res.status}`)
-        continue
-      }
+  try {
+    const res = await fetchPool(playbackPath, {
+      kind: 'playback',
+      signal: params.signal,
+    })
+    if (!res.ok) {
+      lastErr = new Error(`Playback HTTP ${res.status}`)
+    } else {
       data = (await res.json()) as RawBackendPlaybackResponse
-      fromRelay = i > 0
-      break
-    } catch (err) {
-      if ((err as { name?: string })?.name === 'AbortError') throw err
-      lastErr = err
+      if (res.url) {
+        try {
+          sourceOrigin = new URL(res.url).origin
+        } catch {
+          sourceOrigin = getApiBase()
+        }
+      }
     }
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AbortError') throw err
+    lastErr = err
+    markOriginUnhealthy(getApiBase())
   }
+
+  const fromRelay = sourceOrigin === RELAY_BACKEND_BASE
+  const base = sourceOrigin || getApiBase()
 
   if (!data) {
     reportContentBlocked('playback')

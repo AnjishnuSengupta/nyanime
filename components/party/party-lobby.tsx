@@ -16,6 +16,7 @@ import {
   Users,
 } from 'lucide-react'
 import { createPartyRoom, listPublicPartyRooms } from '@/lib/party/client'
+import { fetchPool } from '@/lib/cloud-pool'
 import type { DirectoryRoomSummary, PartyAudio, PartyControlMode } from '@/lib/party/protocol'
 import { useUserState } from '@/lib/user-store'
 import { cn } from '@/lib/utils'
@@ -79,7 +80,10 @@ export function PartyLobby() {
     const timer = setTimeout(async () => {
       setSearching(true)
       try {
-        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: ctrl.signal })
+        const res = await fetchPool(`/api/search?q=${encodeURIComponent(q)}`, {
+          kind: 'next-only',
+          signal: ctrl.signal,
+        })
         if (!res.ok) return
         const data = (await res.json()) as { anime?: SearchAnimeOption[] }
         setSearchResults(Array.isArray(data.anime) ? data.anime : [])

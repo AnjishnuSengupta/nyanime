@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Shuffle } from 'lucide-react'
 import { useMediaQuery } from '@/hooks/use-client-env'
+import { fetchPool } from '@/lib/cloud-pool'
 import { cn } from '@/lib/utils'
 
 type RiffleItem = {
@@ -26,7 +27,7 @@ export function RandomRiffleButton({ className, label = 'Random anime' }: { clas
     if (busy) return
     setBusy(true)
     try {
-      const res = await fetch('/api/random-stack')
+      const res = await fetchPool('/api/random-stack', { kind: 'next-only' })
       const data = (await res.json()) as { items?: RiffleItem[] }
       const items = data.items ?? []
       if (!items.length) {

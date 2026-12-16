@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { LayoutGroup, motion } from 'motion/react'
 import type { Media } from '@/lib/types'
+import { fetchPool } from '@/lib/cloud-pool'
 import { PosterCard, PosterSkeleton } from '@/components/anime/poster-card'
 
 export function BrowseGrid({
@@ -36,7 +37,7 @@ export function BrowseGrid({
     try {
       const next = new URLSearchParams(params.toString())
       next.set('page', String(page + 1))
-      const res = await fetch(`/api/browse?${next.toString()}`)
+      const res = await fetchPool(`/api/browse?${next.toString()}`, { kind: 'next-only' })
       const data = (await res.json()) as { media?: Media[]; hasNextPage?: boolean }
       const incoming = data.media ?? []
       setItems((prev) => {

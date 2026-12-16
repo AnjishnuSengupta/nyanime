@@ -8,6 +8,7 @@ import { Bookmark, Check, Play, Star, X } from 'lucide-react'
 import type { Media } from '@/lib/types'
 import { displayTitle, formatLabel, scoreLabel, shortDescription } from '@/lib/format'
 import { isLowEndDevice } from '@/hooks/use-client-env'
+import { getMediaProxyFallbackUrl } from '@/lib/cloud-pool'
 import { useUserState, userActions } from '@/lib/user-store'
 import { cn } from '@/lib/utils'
 
@@ -83,8 +84,13 @@ export function PosterCard({
           className="object-cover"
           onError={(e) => {
             const img = e.currentTarget
-            if (img.dataset.proxyTried) return
-            img.dataset.proxyTried = '1'
+            if (img.dataset.proxyTried === '2') return
+            if (!img.dataset.proxyTried) {
+              img.dataset.proxyTried = '1'
+              img.src = getMediaProxyFallbackUrl(src)
+              return
+            }
+            img.dataset.proxyTried = '2'
             img.src = `/api/media?src=${encodeURIComponent(src)}`
           }}
         />

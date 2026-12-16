@@ -24,7 +24,7 @@ const NAV = [
 
 export function Wordmark() {
   return (
-    <Link href="/" className="flex items-center gap-2.5 rounded-sm" aria-label="NyAnime home">
+    <Link href="/" prefetch={false} className="flex items-center gap-2.5 rounded-sm" aria-label="NyAnime home">
       <NyAnimeMark />
       <span className="flex items-baseline gap-2">
         <span className="font-expanded text-lg font-extrabold tracking-tight">
@@ -85,6 +85,7 @@ export function SiteHeader() {
               <Link
                 key={item.href}
                 href={item.href}
+                prefetch={false}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
                   'relative rounded-sm px-3 py-2 text-sm transition-colors',
@@ -122,6 +123,7 @@ export function SiteHeader() {
 
           <Link
             href="/notifications"
+            prefetch={false}
             aria-label={notifCount ? `Notifications, ${notifCount} airing soon` : 'Notifications'}
             className={cn(
               'press relative flex size-9 items-center justify-center rounded-md transition-colors hover:text-paper sm:size-11',
@@ -145,6 +147,7 @@ export function SiteHeader() {
 
           <Link
             href={state.signedIn ? '/profile' : '/signin'}
+            prefetch={false}
             aria-label={state.signedIn ? `Profile: ${state.user.name}` : 'Sign in'}
             className={cn(
               'press hidden items-center justify-center rounded-md lg:flex',

@@ -59,39 +59,32 @@ function isLocalBrowser(): boolean {
 
 /**
  * Pick an ordered list of direct stream proxy origins so heavy HLS segment traffic
- * spreads evenly across Render, Vercel, and Cloudflare Stream Edge Direct
- * without double-invoking Cloudflare Pages _worker.js.
+ * prioritizes non-Cloudflare servers first (Vercel / Render) and only falls back
+ * to Cloudflare Stream Edge Direct last, so streaming keeps working even if
+ * Cloudflare Worker daily quota hits 0.
  */
 export function getStreamProxyOrigins(): string[] {
   if (isLocalBrowser()) return ['']
 
   const configured = process.env.NEXT_PUBLIC_STREAM_PROXY_URL?.trim().replace(/\/+$/, '')
-  if (configured) return [configured, CLOUD_ORIGINS.vercel, CLOUD_ORIGINS.cfStreamEdge]
+  if (configured) return [configured, CLOUD_ORIGINS.vercel, CLOUD_ORIGINS.render, CLOUD_ORIGINS.cfStreamEdge]
 
   warmRenderBackend()
 
+  const primaryOrder = renderWarm
+    ? (rrCounter++ % 2 === 0
+        ? [CLOUD_ORIGINS.render, CLOUD_ORIGINS.vercel]
+        : [CLOUD_ORIGINS.vercel, CLOUD_ORIGINS.render])
+    : [CLOUD_ORIGINS.vercel, CLOUD_ORIGINS.render]
+
   const candidates: string[] = []
-  if (renderWarm && isOriginHealthy(CLOUD_ORIGINS.render)) {
-    // Rotate Render -> Vercel -> direct CF Stream Edge
-    const shift = rrCounter++ % 3
-    const ordered = [CLOUD_ORIGINS.render, CLOUD_ORIGINS.vercel, CLOUD_ORIGINS.cfStreamEdge]
-    for (let i = 0; i < ordered.length; i++) {
-      const origin = ordered[(i + shift) % ordered.length]
-      if (isOriginHealthy(origin)) candidates.push(origin)
-    }
-  } else {
-    // Alternate directly between Vercel and CF Stream Edge while Render wakes up
-    const shift = rrCounter++ % 2
-    const ordered = [CLOUD_ORIGINS.vercel, CLOUD_ORIGINS.cfStreamEdge]
-    for (let i = 0; i < ordered.length; i++) {
-      const origin = ordered[(i + shift) % ordered.length]
-      if (isOriginHealthy(origin)) candidates.push(origin)
-    }
+  for (const origin of [...primaryOrder, CLOUD_ORIGINS.cfStreamEdge]) {
+    if (isOriginHealthy(origin)) candidates.push(origin)
   }
 
   return candidates.length > 0
     ? candidates
-    : [CLOUD_ORIGINS.vercel, CLOUD_ORIGINS.cfStreamEdge, CLOUD_ORIGINS.render]
+    : [CLOUD_ORIGINS.vercel, CLOUD_ORIGINS.render, CLOUD_ORIGINS.cfStreamEdge]
 }
 
 export type PoolRouteKind = 'playback' | 'next-only'

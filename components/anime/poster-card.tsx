@@ -109,6 +109,7 @@ export function PosterCard({
         >
           <Link
             href={`/anime/${media.id}`}
+            prefetch={false}
             onClick={(e) => {
               if (heldRef.current) {
                 e.preventDefault()
@@ -162,7 +163,7 @@ export function PosterCard({
           </div>
         </div>
 
-        <Link href={`/anime/${media.id}`} className="mt-3 line-clamp-2 text-sm font-medium leading-snug text-pretty text-paper hover:text-blueline">
+        <Link href={`/anime/${media.id}`} prefetch={false} className="mt-3 line-clamp-2 text-sm font-medium leading-snug text-pretty text-paper hover:text-blueline">
           {title}
         </Link>
         <p className="mt-1 flex items-center gap-2 text-sm text-graphite tabular">

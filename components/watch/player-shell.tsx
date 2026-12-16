@@ -32,7 +32,7 @@ import {
 import { Crosshairs } from '@/components/cel/motifs'
 import { ExposureNotesOverlay } from '@/components/party/exposure-notes-overlay'
 import { createPartyRoom } from '@/lib/party/client'
-import { fetchPool } from '@/lib/cloud-pool'
+import { CLOUD_ORIGINS, fetchPool, getStreamProxyOrigins, markOriginUnhealthy } from '@/lib/cloud-pool'
 import type { PartyPlayerBridge } from '@/lib/party/bridge'
 import {
   fetchPlaybackSources,
@@ -133,6 +133,7 @@ export function PlayerShell({
 
   const [sources, setSources] = useState<ClientStreamSource[]>([])
   const [sourceIndex, setSourceIndex] = useState(0)
+  const [proxyAttempt, setProxyAttempt] = useState(0)
   const [resolveAttempt, setResolveAttempt] = useState(0)
 
   const [playing, setPlaying] = useState(false)
@@ -385,30 +386,60 @@ export function PlayerShell({
       resumeTimeRef.current = liveTime
       restoredProgressRef.current = false
     }
+    setProxyAttempt(0)
     setSourceIndex(nextIdx)
   }, [])
 
+  const rawStreamUrl = currentSource?.directUrl || currentSource?.url || ''
+  const proxyPool = useMemo(() => {
+    void sourceIndex
+    return getStreamProxyOrigins()
+  }, [sourceIndex])
+
+  const activeProxyOrigin = proxyPool[proxyAttempt] ?? proxyPool[0] ?? ''
+
+  const proxiedSourceUrl = useMemo(() => {
+    if (!currentSource || isEmbed) return ''
+    return toProxiedStreamUrl(rawStreamUrl, currentSource.headers, false, activeProxyOrigin)
+  }, [currentSource, isEmbed, rawStreamUrl, activeProxyOrigin])
+
   const failoverToNextSource = useCallback(() => {
+    if (proxiedSourceUrl) {
+      try {
+        const failedOrigin = new URL(proxiedSourceUrl, window.location.origin).origin
+        if (failedOrigin && failedOrigin !== window.location.origin) {
+          markOriginUnhealthy(failedOrigin)
+        }
+      } catch {
+        // Ignore URL parsing errors
+      }
+    }
+    // Try remaining proxy origins (Render / Vercel / CF Edge) for the same stream before switching server
+    if (!isEmbed && proxyAttempt + 1 < proxyPool.length) {
+      const liveTime = videoRef.current?.currentTime
+      if (typeof liveTime === 'number' && Number.isFinite(liveTime) && liveTime > 2) {
+        resumeTimeRef.current = liveTime
+        restoredProgressRef.current = false
+      }
+      setProxyAttempt((prev) => prev + 1)
+      return
+    }
     if (sourceIndex + 1 < sources.length) {
       switchSourceIndex(sourceIndex + 1)
     } else {
       setStage({ status: 'failed', label: 'All servers exhausted. Retry or switch Sub/Dub.' })
     }
-  }, [sourceIndex, sources.length, switchSourceIndex])
-
-  const rawStreamUrl = currentSource?.directUrl || currentSource?.url || ''
-  const proxiedSourceUrl = useMemo(() => {
-    if (!currentSource || isEmbed) return ''
-    return toProxiedStreamUrl(rawStreamUrl, currentSource.headers)
-  }, [currentSource, isEmbed, rawStreamUrl])
+  }, [proxiedSourceUrl, isEmbed, proxyAttempt, proxyPool.length, sourceIndex, sources.length, switchSourceIndex])
 
   const availableTracks = useMemo(() => {
     if (!currentSource || isEmbed) return []
+    const subtitleOrigin =
+      activeProxyOrigin === CLOUD_ORIGINS.render ? CLOUD_ORIGINS.vercel : activeProxyOrigin
     const labelCounts = new Map<string, number>()
     const seenUrls = new Set<string>()
     const unique: Array<{ lang: string; src: string }> = []
     for (const t of currentSource.tracks) {
-      const proxied = toProxiedStreamUrl(t.url, currentSource.headers, false)
+      const proxied = toProxiedStreamUrl(t.url, currentSource.headers, false, subtitleOrigin)
       if (!proxied || seenUrls.has(proxied)) continue
       seenUrls.add(proxied)
       const baseLang = (t.lang || 'English').trim() || 'English'
@@ -418,7 +449,7 @@ export function PlayerShell({
       unique.push({ lang: label, src: proxied })
     }
     return unique
-  }, [currentSource, isEmbed])
+  }, [currentSource, isEmbed, activeProxyOrigin])
 
   const subtitleOptions = useMemo(() => {
     return ['Off', ...availableTracks.map((t) => t.lang)]
@@ -556,7 +587,10 @@ export function PlayerShell({
 
           if (!data.fatal) {
             if (data.details === 'fragLoadError' || data.details === 'fragLoadTimeOut') {
-              consecutiveFragErrors += 1
+              const statusCode = data.response?.code
+              const isQuotaOrOriginDown =
+                statusCode === 429 || (typeof statusCode === 'number' && statusCode >= 500)
+              consecutiveFragErrors += isQuotaOrOriginDown ? 3 : 1
               if (consecutiveFragErrors >= 5) {
                 hls.destroy()
                 hlsRef.current = null
@@ -586,7 +620,10 @@ export function PlayerShell({
           if (data.details === 'fragParsingError') fragParsingFatals += 1
 
           if (data.details === 'manifestLoadError') {
-            if (fatalRecoveryAttempts <= 1) {
+            const statusCode = data.response?.code
+            const fastFailover =
+              statusCode === 429 || (typeof statusCode === 'number' && statusCode >= 500)
+            if (!fastFailover && fatalRecoveryAttempts <= 1) {
               retryTimerRef.current = setTimeout(() => {
                 retryTimerRef.current = null
                 if (hlsActiveRef.current && hlsRef.current) {

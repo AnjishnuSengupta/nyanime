@@ -64,7 +64,7 @@ export function AiringChip({
         aired && 'opacity-60 hover:opacity-100',
       )}
     >
-      <Link href={`/anime/${a.media.id}`} className="press flex min-w-0 flex-1 items-center gap-3 p-2">
+      <Link href={`/anime/${a.media.id}`} prefetch={false} className="press flex min-w-0 flex-1 items-center gap-3 p-2">
         <span
           className="relative aspect-[2/3] w-10 shrink-0 overflow-hidden rounded-sm bg-ink-0"
           style={{ boxShadow: `inset 0 0 0 1px ${a.media.coverImage.color ?? '#8a94a3'}55` }}

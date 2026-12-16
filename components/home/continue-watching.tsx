@@ -65,7 +65,7 @@ function ContinueCard({
 
   return (
     <li className="group relative w-72 shrink-0 sm:w-80">
-      <Link href={`/watch/${item.animeId}/${item.episode}`} className="press flex flex-col gap-2">
+      <Link href={`/watch/${item.animeId}/${item.episode}`} prefetch={false} className="press flex flex-col gap-2">
         <div className="relative aspect-video overflow-hidden rounded-md border border-rule bg-ink-1">
           {thumb ? (
             <Image src={thumb} alt={`${item.title} episode ${item.episode}`} fill sizes="320px" className="object-cover" />

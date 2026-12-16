@@ -81,31 +81,49 @@ function mergeCustomCookie(headers: Record<string, string> = {}): Record<string,
 export function toProxiedStreamUrl(
   streamUrl: string,
   headers?: Record<string, string>,
-  forceSameOrigin = false
+  forceSameOrigin = false,
+  overrideOrigin?: string
 ): string {
   if (!streamUrl) return ''
-  if (
-    streamUrl.startsWith('/stream?') ||
-    streamUrl.includes('/stream?url=') ||
-    streamUrl.includes('/torrent-stream')
-  ) {
+  if (streamUrl.includes('/torrent-stream')) {
     return streamUrl
+  }
+  if (streamUrl.startsWith('/stream?') || streamUrl.includes('/stream?url=')) {
+    if (!overrideOrigin) return streamUrl
+    const inner = unwrapRelayStreamUrl(streamUrl, headers)
+    if (inner.url && /^https?:\/\//i.test(inner.url)) {
+      streamUrl = inner.url
+      headers = { ...inner.headers, ...headers }
+    } else {
+      return streamUrl
+    }
   }
   if (!/^https?:\/\//i.test(streamUrl)) return streamUrl
 
   const merged = mergeCustomCookie(headers)
   const hParam = Object.keys(merged).length > 0 ? encodeBase64Utf8(merged) : ''
-  const base = forceSameOrigin ? '' : getProxyBase()
+  const base =
+    typeof overrideOrigin === 'string'
+      ? overrideOrigin.replace(/\/+$/, '')
+      : forceSameOrigin
+      ? ''
+      : getProxyBase()
   return `${base}/stream?url=${encodeURIComponent(streamUrl)}${hParam ? `&h=${hParam}` : ''}`
 }
 
 export function normaliseSubtitleTracks(
-  raw: Array<{ lang?: string; label?: string; url?: string; file?: string }> = []
+  raw:
+    | Array<{ lang?: string; label?: string; url?: string; file?: string }>
+    | { tracks?: Array<{ lang?: string; label?: string; url?: string; file?: string }> } = []
 ): ClientSubtitleTrack[] {
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.tracks) ? raw.tracks : []
   const out: ClientSubtitleTrack[] = []
   const seen = new Set<string>()
-  for (const t of raw) {
-    const url = (t.url || t.file || '').trim()
+  for (const t of list) {
+    let url = (t.url || t.file || '').trim()
+    if (url.startsWith('/stream?') || url.includes('/stream?url=')) {
+      url = unwrapRelayStreamUrl(url).url
+    }
     const lang = (t.lang || t.label || 'English').trim()
     if (!url || url.includes('thumbnails') || lang.toLowerCase() === 'thumbnails') continue
     if (!seen.has(url)) {
@@ -150,7 +168,9 @@ interface RawBackendPlaybackResponse {
     provider?: string
     providerName?: string
   }>
-  tracks?: Array<{ lang?: string; label?: string; url?: string; file?: string }>
+  tracks?:
+    | Array<{ lang?: string; label?: string; url?: string; file?: string }>
+    | { tracks?: Array<{ lang?: string; label?: string; url?: string; file?: string }> }
 }
 
 const RELAY_BACKEND_BASE = CLOUD_ORIGINS.render
@@ -232,7 +252,7 @@ export async function fetchPlaybackSources(
   }
 
   const rawSources = Array.isArray(data.sources) ? data.sources : []
-  const rootTracks = normaliseSubtitleTracks(data.tracks || [])
+  const rootTracks = normaliseSubtitleTracks(data.tracks ?? [])
 
   const mapped: ClientStreamSource[] = []
   let serverNumber = 1

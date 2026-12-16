@@ -50,6 +50,7 @@ export function BottomDock() {
             <li key={label} className="flex-1">
               <Link
                 href={href}
+                prefetch={false}
                 aria-current={active ? 'page' : undefined}
                 className="press relative flex min-h-14 flex-col items-center justify-center gap-1 px-2"
               >

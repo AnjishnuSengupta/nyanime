@@ -50,7 +50,7 @@ export function SiteFooter() {
                   {l.label}
                 </a>
               ) : (
-                <Link key={l.href} href={l.href} className="text-sm text-paper hover:text-blueline">
+                <Link key={l.href} href={l.href} prefetch={false} className="text-sm text-paper hover:text-blueline">
                   {l.label}
                 </Link>
               ),

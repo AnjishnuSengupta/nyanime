@@ -33,7 +33,7 @@ export function Relations({ relations, recommendations }: { relations: Relation[
             <ol className="rail -mx-4 gap-6 px-4 md:mx-0 md:px-0">
               {anime.map((r) => (
                 <li key={r.node.id} className="relative w-36 shrink-0">
-                  <Link href={`/anime/${r.node.id}`} className="press group flex flex-col gap-2">
+                  <Link href={`/anime/${r.node.id}`} prefetch={false} className="press group flex flex-col gap-2">
                     <span className="relative mx-auto aspect-[2/3] w-24 overflow-hidden rounded-md border border-rule bg-ink-1 transition-transform duration-[220ms] group-hover:-translate-y-1">
                       {r.node.coverImage.large ? (
                         <Image src={r.node.coverImage.large} alt="" fill sizes="96px" className="object-cover" />

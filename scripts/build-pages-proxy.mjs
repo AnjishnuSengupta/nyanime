@@ -492,9 +492,28 @@ const failOpenHtml = `<!DOCTYPE html>
           if (src.type === 'hls' || src.url.indexOf('.m3u8') !== -1) {
             await ensureHls().catch(function () {});
             if (window.Hls && window.Hls.isSupported()) {
-              var hls = new window.Hls();
+              var hls = new window.Hls({
+                maxBufferLength: 24,
+                maxMaxBufferLength: 60,
+                maxBufferSize: 80 * 1000 * 1000,
+                backBufferLength: 20,
+                abrEwmaDefaultEstimate: 1100000,
+                abrBandWidthFactor: 0.7,
+                abrBandWidthUpFactor: 0.55,
+                fragLoadingTimeOut: 12000,
+                fragLoadingMaxRetry: 3,
+                fragLoadingRetryDelay: 400
+              });
               activeHls = hls;
+              var stallCount = 0;
+              hls.on(window.Hls.Events.FRAG_BUFFERED, function () { stallCount = 0; });
               hls.on(window.Hls.Events.ERROR, function (_ev, data) {
+                if (data && !data.fatal && data.details === 'bufferStalledError') {
+                  stallCount += 1;
+                  if (stallCount >= 2 && hls.currentLevel > 0) hls.nextLevel = hls.currentLevel - 1;
+                  if (stallCount >= 5) playSrc(currentIdx + 1);
+                  return;
+                }
                 if (data && data.fatal) playSrc(currentIdx + 1);
               });
               hls.loadSource(src.url);

@@ -368,7 +368,7 @@ export async function proxyRequest(
     )
 
     req.on('error', reject)
-    req.setTimeout(45000, () => {
+    req.setTimeout(12000, () => {
       req.destroy(new Error('Request timeout'))
     })
     req.end()

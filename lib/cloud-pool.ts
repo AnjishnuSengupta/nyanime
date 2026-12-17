@@ -67,24 +67,17 @@ export function getStreamProxyOrigins(): string[] {
   if (isLocalBrowser()) return ['']
 
   const configured = process.env.NEXT_PUBLIC_STREAM_PROXY_URL?.trim().replace(/\/+$/, '')
-  if (configured) return [configured, CLOUD_ORIGINS.vercel, CLOUD_ORIGINS.render, CLOUD_ORIGINS.cfStreamEdge]
+  const ordered = Array.from(
+    new Set([
+      ...(configured ? [configured] : []),
+      CLOUD_ORIGINS.vercel,
+      CLOUD_ORIGINS.render,
+      CLOUD_ORIGINS.cfStreamEdge,
+    ])
+  )
 
-  warmRenderBackend()
-
-  const primaryOrder = renderWarm
-    ? (rrCounter++ % 2 === 0
-        ? [CLOUD_ORIGINS.render, CLOUD_ORIGINS.vercel]
-        : [CLOUD_ORIGINS.vercel, CLOUD_ORIGINS.render])
-    : [CLOUD_ORIGINS.vercel, CLOUD_ORIGINS.render]
-
-  const candidates: string[] = []
-  for (const origin of [...primaryOrder, CLOUD_ORIGINS.cfStreamEdge]) {
-    if (isOriginHealthy(origin)) candidates.push(origin)
-  }
-
-  return candidates.length > 0
-    ? candidates
-    : [CLOUD_ORIGINS.vercel, CLOUD_ORIGINS.render, CLOUD_ORIGINS.cfStreamEdge]
+  const candidates = ordered.filter((origin) => isOriginHealthy(origin))
+  return candidates.length > 0 ? candidates : ordered
 }
 
 export type PoolRouteKind = 'playback' | 'next-only'

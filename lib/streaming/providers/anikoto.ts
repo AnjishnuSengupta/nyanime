@@ -100,46 +100,49 @@ function parseAnikotoSearchHtml(html: string): AnikotoCandidate[] {
   return results
 }
 
-async function searchAnikoto(query: string, signal?: AbortSignal): Promise<AnikotoCandidate[]> {
-  try {
-    const res = await providerFetch(`${ANIKOTO_WEB_BASE}/filter?keyword=${encodeURIComponent(query)}`, {
-      headers: {
-        'User-Agent': DEFAULT_UA,
-        Referer: `${ANIKOTO_WEB_BASE}/`,
-      },
-      timeoutMs: 5000,
-      signal,
-    })
-    if (res.ok) {
-      const html = await res.text()
-      const parsed = parseAnikotoSearchHtml(html)
-      if (parsed.length > 0) return parsed
-    }
-  } catch {
-    // Fallback to public Vercel Anikoto API mirror
-  }
+async function fetchWebAnikotoSearch(query: string, signal?: AbortSignal): Promise<AnikotoCandidate[]> {
+  const res = await providerFetch(`${ANIKOTO_WEB_BASE}/filter?keyword=${encodeURIComponent(query)}`, {
+    headers: {
+      'User-Agent': DEFAULT_UA,
+      Referer: `${ANIKOTO_WEB_BASE}/`,
+    },
+    timeoutMs: 3000,
+    signal,
+  })
+  if (!res.ok) return []
+  const parsed = parseAnikotoSearchHtml(await res.text())
+  return parsed.length > 0 ? parsed : []
+}
 
-  try {
-    const res = await providerFetch(`${ANIKOTO_PUBLIC_API_BASE}/search?keyword=${encodeURIComponent(query)}`, {
-      headers: { Accept: 'application/json', 'User-Agent': DEFAULT_UA },
-      timeoutMs: 5000,
-      signal,
-    })
-    if (!res.ok) return []
-    const json = (await res.json()) as VercelAnikotoSearchResponse
-    const list = json.results?.data || []
-    return list
-      .filter((item) => item.animeId && item.title)
-      .map((item) => ({
-        id: String(item.animeId),
-        title: String(item.title),
-        subCount: typeof item.sub === 'number' ? item.sub : null,
-        dubCount: typeof item.dub === 'number' ? item.dub : null,
-        slug: item.slug ? String(item.slug).replace(/\/ep-\d+$/, '') : undefined,
-      }))
-  } catch {
-    return []
-  }
+async function fetchPublicAnikotoSearch(query: string, signal?: AbortSignal): Promise<AnikotoCandidate[]> {
+  const res = await providerFetch(`${ANIKOTO_PUBLIC_API_BASE}/search?keyword=${encodeURIComponent(query)}`, {
+    headers: { Accept: 'application/json', 'User-Agent': DEFAULT_UA },
+    timeoutMs: 4200,
+    signal,
+  })
+  if (!res.ok) return []
+  const json = (await res.json()) as VercelAnikotoSearchResponse
+  const list = json.results?.data || []
+  return list
+    .filter((item) => item.animeId && item.title)
+    .map((item) => ({
+      id: String(item.animeId),
+      title: String(item.title),
+      subCount: typeof item.sub === 'number' ? item.sub : null,
+      dubCount: typeof item.dub === 'number' ? item.dub : null,
+      slug: item.slug ? String(item.slug).replace(/\/ep-\d+$/, '') : undefined,
+    }))
+}
+
+async function searchAnikoto(query: string, signal?: AbortSignal): Promise<AnikotoCandidate[]> {
+  // Query the fast JSON mirror in parallel with web HTML so Cloudflare/WAF timeouts on anikototv.to never stall resolution
+  const [apiRes, webRes] = await Promise.allSettled([
+    fetchPublicAnikotoSearch(query, signal),
+    fetchWebAnikotoSearch(query, signal),
+  ])
+  if (apiRes.status === 'fulfilled' && apiRes.value.length > 0) return apiRes.value
+  if (webRes.status === 'fulfilled' && webRes.value.length > 0) return webRes.value
+  return []
 }
 
 async function resolveEpisodeEmbedUrl(
@@ -219,16 +222,27 @@ function buildAnikotoQueries(context: ProviderContext): string[] {
   ]
   const out: string[] = []
   const seen = new Set<string>()
-  for (const item of raw) {
-    const clean = typeof item === 'string' ? item.trim() : ''
+  const pushUnique = (val: string) => {
+    const clean = val.trim()
     const key = clean.toLowerCase()
-    if (clean && !seen.has(key)) {
+    if (clean.length >= 3 && !seen.has(key)) {
       seen.add(key)
       out.push(clean)
     }
-    if (out.length >= 2) break
   }
-  return out
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const clean = item.trim()
+    if (!clean) continue
+    pushUnique(clean)
+    // Add short prefix before subtitle punctuation or long light-novel tails
+    const stripped = clean.split(/[:\-–—~]/)[0]?.trim()
+    if (stripped && stripped.length >= 6) pushUnique(stripped)
+    const words = clean.split(/\s+/)
+    if (words.length > 5) pushUnique(words.slice(0, 4).join(' '))
+    if (out.length >= 4) break
+  }
+  return out.slice(0, 4)
 }
 
 export async function resolve(context: ProviderContext): Promise<ProviderStreamSource[]> {

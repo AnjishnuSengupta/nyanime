@@ -312,7 +312,9 @@ export async function GET(req: NextRequest) {
     if (needsRetry) {
       discardProxyResponse(response)
 
-      const maxRefRetries = isM3U8File ? 3 : 2
+      // Video segments already carry the verified Referer in &h=; brute-forcing extra referers adds seconds of stall
+      const shouldRetryReferers = isM3U8File || !headersParam
+      const maxRefRetries = shouldRetryReferers ? (isM3U8File ? 3 : 2) : 0
       for (let ri = 0; ri < Math.min(refererCandidates.length, maxRefRetries); ri++) {
         const ref = refererCandidates[ri]
         if (ref === referer) continue
@@ -351,7 +353,8 @@ export async function GET(req: NextRequest) {
 
     if (!response.ok) {
       discardProxyResponse(response)
-      const relayRes = await tryRelayFallback()
+      // Avoid multi-second Render double-hop for individual media segments on Vercel; fail fast so ABR/player switches
+      const relayRes = !isVideoSegment ? await tryRelayFallback() : null
       if (relayRes) {
         response = relayRes
       } else {

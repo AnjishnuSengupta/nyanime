@@ -519,30 +519,30 @@ export function PlayerShell({
 
       if (Hls.isSupported()) {
         const hls = new Hls({
-          maxBufferLength: 60,
-          maxMaxBufferLength: 180,
-          maxBufferSize: 150 * 1000 * 1000,
-          backBufferLength: 30,
+          maxBufferLength: 24,
+          maxMaxBufferLength: 60,
+          maxBufferSize: 80 * 1000 * 1000,
+          backBufferLength: 20,
           maxBufferHole: 1.5,
           nudgeOffset: 0.25,
-          nudgeMaxRetry: 12,
+          nudgeMaxRetry: 10,
           enableWorker: true,
           lowLatencyMode: false,
-          startFragPrefetch: true,
+          startFragPrefetch: false,
           startLevel: -1,
-          abrBandWidthFactor: 0.75,
+          abrBandWidthFactor: 0.7,
           abrBandWidthUpFactor: 0.55,
-          abrEwmaDefaultEstimate: 2_500_000,
-          fragLoadingTimeOut: 30000,
-          fragLoadingMaxRetry: 6,
-          fragLoadingRetryDelay: 800,
-          fragLoadingMaxRetryTimeout: 16000,
-          manifestLoadingTimeOut: 15000,
-          manifestLoadingMaxRetry: 4,
-          manifestLoadingRetryDelay: 800,
-          levelLoadingTimeOut: 15000,
-          levelLoadingMaxRetry: 4,
-          levelLoadingRetryDelay: 800,
+          abrEwmaDefaultEstimate: 1_100_000,
+          fragLoadingTimeOut: 12000,
+          fragLoadingMaxRetry: 3,
+          fragLoadingRetryDelay: 400,
+          fragLoadingMaxRetryTimeout: 6000,
+          manifestLoadingTimeOut: 10000,
+          manifestLoadingMaxRetry: 2,
+          manifestLoadingRetryDelay: 400,
+          levelLoadingTimeOut: 10000,
+          levelLoadingMaxRetry: 2,
+          levelLoadingRetryDelay: 400,
         })
 
         hls.subtitleDisplay = false
@@ -589,7 +589,7 @@ export function PlayerShell({
             if (data.details === 'fragLoadError' || data.details === 'fragLoadTimeOut') {
               const statusCode = data.response?.code
               const isQuotaOrOriginDown =
-                statusCode === 429 || (typeof statusCode === 'number' && statusCode >= 500)
+                statusCode === 403 || statusCode === 429 || (typeof statusCode === 'number' && statusCode >= 500)
               consecutiveFragErrors += isQuotaOrOriginDown ? 3 : 1
               if (consecutiveFragErrors >= 5) {
                 hls.destroy()
@@ -600,7 +600,10 @@ export function PlayerShell({
               }
             } else if (data.details === 'bufferStalledError') {
               stallRecoveryCount += 1
-              if (stallRecoveryCount >= 3 && video.buffered.length > 0) {
+              if (stallRecoveryCount >= 2 && hls.currentLevel > 0) {
+                hls.nextLevel = hls.currentLevel - 1
+              }
+              if (stallRecoveryCount >= 2 && video.buffered.length > 0) {
                 const ct = video.currentTime
                 for (let i = 0; i < video.buffered.length; i++) {
                   const start = video.buffered.start(i)
@@ -612,6 +615,13 @@ export function PlayerShell({
                 }
                 hls.startLoad()
               }
+              if (stallRecoveryCount >= 5) {
+                hls.destroy()
+                hlsRef.current = null
+                hlsActiveRef.current = false
+                failoverToNextSource()
+                return
+              }
             }
             return
           }
@@ -622,7 +632,7 @@ export function PlayerShell({
           if (data.details === 'manifestLoadError') {
             const statusCode = data.response?.code
             const fastFailover =
-              statusCode === 429 || (typeof statusCode === 'number' && statusCode >= 500)
+              statusCode === 403 || statusCode === 429 || (typeof statusCode === 'number' && statusCode >= 500)
             if (!fastFailover && fatalRecoveryAttempts <= 1) {
               retryTimerRef.current = setTimeout(() => {
                 retryTimerRef.current = null

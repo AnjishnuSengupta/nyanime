@@ -306,7 +306,7 @@ export async function resolveAllProviders(context: ProviderContext): Promise<Pro
     return cached.data
   }
 
-  let sources = await runProviderTier(FAST_TIER1_PROVIDERS, context, 6500)
+  let sources = await runProviderTier(FAST_TIER1_PROVIDERS, context, 7500)
 
   if (!sources.length) {
     sources = await runProviderTier(HTML_TIER1_PROVIDERS, context, 6500)

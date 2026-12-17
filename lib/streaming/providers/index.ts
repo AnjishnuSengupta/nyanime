@@ -101,21 +101,6 @@ export async function resolveAnimeMetadata(
     return fastMeta
   }
 
-  const query = `
-    query ($id: Int, $idMal: Int) {
-      byAnilist: Media(id: $id, type: ANIME) {
-        id idMal format episodes seasonYear synonyms
-        title { romaji english native }
-        startDate { year }
-      }
-      byMal: Media(idMal: $idMal, type: ANIME) {
-        id idMal format episodes seasonYear synonyms
-        title { romaji english native }
-        startDate { year }
-      }
-    }
-  `
-
   interface AniListMediaMeta {
     id?: number
     idMal?: number | null
@@ -127,48 +112,59 @@ export async function resolveAnimeMetadata(
     startDate?: { year?: number | null }
   }
 
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    'User-Agent': 'NyAnime/4.0 (+https://www.nyanime.qd.je)',
+  }
+  const fields = `id idMal format episodes seasonYear synonyms title { romaji english native } startDate { year }`
+  const queryById = `query ($id: Int) { Media(id: $id, type: ANIME) { ${fields} } }`
+  const queryByMal = `query ($idMal: Int) { Media(idMal: $idMal, type: ANIME) { ${fields} } }`
+
   try {
+    let media: AniListMediaMeta | null | undefined
     const res = await providerFetch('https://graphql.anilist.co', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        query,
-        variables: {
-          id: numId,
-          idMal: fallback.malId ? parseInt(String(fallback.malId), 10) : numId,
-        },
-      }),
+      headers,
+      body: JSON.stringify({ query: queryById, variables: { id: numId } }),
       timeoutMs: 5000,
     })
-
     if (res.ok) {
-      const json = (await res.json()) as {
-        data?: { byAnilist?: AniListMediaMeta | null; byMal?: AniListMediaMeta | null }
+      const json = (await res.json()) as { data?: { Media?: AniListMediaMeta | null } }
+      media = json?.data?.Media
+    }
+    if (!media) {
+      const malLookup = fallback.malId ? parseInt(String(fallback.malId), 10) : numId
+      const malRes = await providerFetch('https://graphql.anilist.co', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ query: queryByMal, variables: { idMal: malLookup } }),
+        timeoutMs: 5000,
+      }).catch(() => null)
+      if (malRes?.ok) {
+        const malJson = (await malRes.json()) as { data?: { Media?: AniListMediaMeta | null } }
+        media = malJson?.data?.Media
       }
-      const byMal = json?.data?.byMal
-      const byAl = json?.data?.byAnilist
-      const hasMalMatch = Boolean(fallback.malId && byMal?.id)
-      const media = (hasMalMatch ? byMal : byAl) || byMal
+    }
 
-      if (media?.id) {
-        const result: CanonicalMetadata = {
-          anilistId: media.id,
-          malId: media.idMal || (fallback.malId ? Number(fallback.malId) : null),
-          titles: {
-            english: media.title?.english || media.title?.romaji || String(fallback.titleEn || ''),
-            romaji: media.title?.romaji || media.title?.english || String(fallback.titleRo || ''),
-            native: media.title?.native || '',
-            synonyms: Array.isArray(media.synonyms) ? media.synonyms : [],
-          },
-          year: media.seasonYear || media.startDate?.year || null,
-          episodeCount: media.episodes || (fallback.episodeCount ? Number(fallback.episodeCount) : null),
-          format: media.format || 'TV',
-          season: null,
-          isMovie: media.format === 'MOVIE' || Boolean(fallback.isMovie),
-        }
-        setBounded(metadataCache, cacheKey, { data: result, ts: Date.now() }, 200)
-        return result
+    if (media?.id) {
+      const result: CanonicalMetadata = {
+        anilistId: media.id,
+        malId: media.idMal || (fallback.malId ? Number(fallback.malId) : null),
+        titles: {
+          english: media.title?.english || media.title?.romaji || String(fallback.titleEn || ''),
+          romaji: media.title?.romaji || media.title?.english || String(fallback.titleRo || ''),
+          native: media.title?.native || '',
+          synonyms: Array.isArray(media.synonyms) ? media.synonyms : [],
+        },
+        year: media.seasonYear || media.startDate?.year || null,
+        episodeCount: media.episodes || (fallback.episodeCount ? Number(fallback.episodeCount) : null),
+        format: media.format || 'TV',
+        season: null,
+        isMovie: media.format === 'MOVIE' || Boolean(fallback.isMovie),
       }
+      setBounded(metadataCache, cacheKey, { data: result, ts: Date.now() }, 200)
+      return result
     }
   } catch {
     // Fall through to AniZip + fallback metadata
@@ -326,7 +322,7 @@ export async function resolveAllProviders(context: ProviderContext): Promise<Pro
     }
   }
 
-  if (deduped.length) {
+  if (deduped.length && (context.titles?.english || context.titles?.romaji || context.titleEn || context.titleRo)) {
     setBounded(providerCache, cacheKey, { data: deduped, ts: Date.now() }, 150)
   }
 

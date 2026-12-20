@@ -2,11 +2,29 @@
 
 import Link from 'next/link'
 import { useState } from 'react'
-import { CheckCircle2, Terminal, XCircle } from 'lucide-react'
+import { CheckCircle2, Info, Terminal, XCircle } from 'lucide-react'
 import { PegHoles } from '@/components/cel/motifs'
 import { PageTransition } from '@/components/shell/page-transition'
 import { getFirebaseClient } from '@/lib/firebase'
 import { useUserState } from '@/lib/user-store'
+
+async function postWithTimeout(url: string, body: string, timeoutMs = 2500): Promise<boolean> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      signal: controller.signal,
+    })
+    return res.ok
+  } catch {
+    return false
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
 
 export default function CliLoginPage() {
   const state = useUserState()
@@ -20,37 +38,41 @@ export default function CliLoginPage() {
       const sp = new URLSearchParams(window.location.search)
       const requestedPort = sp.get('port')
       const oauthState = sp.get('state')
+      const parsedPort = requestedPort ? parseInt(requestedPort, 10) : 0
       const candidatePorts =
-        requestedPort && /^(8080|4000)$/.test(requestedPort) ? [requestedPort] : ['8080', '4000']
+        Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535
+          ? [String(parsedPort)]
+          : ['8080', '4000']
+      const candidateHosts = ['localhost', '127.0.0.1']
 
       const fbClient = await getFirebaseClient()
-      const idToken = await fbClient?.auth.currentUser?.getIdToken().catch(() => undefined)
+      const currentUser = fbClient?.auth.currentUser
+      const idToken = await currentUser?.getIdToken().catch(() => undefined)
+      const refreshToken = currentUser?.refreshToken || undefined
       const payload = JSON.stringify({
         token: state.user.uid || state.user.email || 'local-session',
         ...(idToken ? { idToken } : {}),
+        ...(refreshToken ? { refreshToken } : {}),
         ...(oauthState ? { state: oauthState } : {}),
         username: state.user.name,
       })
 
       let delivered = false
       for (const port of candidatePorts) {
-        try {
-          const res = await fetch(`http://localhost:${port}/callback`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: payload,
-          })
-          if (res.ok) {
+        for (const host of candidateHosts) {
+          const ok = await postWithTimeout(`http://${host}:${port}/callback`, payload)
+          if (ok) {
             delivered = true
             break
           }
-        } catch {
-          // Try next loopback port
         }
+        if (delivered) break
       }
 
       if (!delivered) {
-        throw new Error('Could not reach Ny-CLI on localhost. Ensure the terminal command is running.')
+        throw new Error(
+          'No active Ny-CLI login listener was found on localhost:8080 or 4000. Ny-CLI only opens this listener during its login prompt and closes it as soon as you sign in.',
+        )
       }
 
       setStatus('success')
@@ -100,23 +122,31 @@ export default function CliLoginPage() {
                 {state.user.email ? <p className="text-sm text-graphite">{state.user.email}</p> : null}
               </div>
 
-              <p className="text-sm text-graphite">
-                Ny-CLI is requesting permission to sync watch progress and history with your account.
-              </p>
+              <div className="flex items-start gap-2 rounded-md border border-rule bg-ink-0 p-3 text-left text-xs leading-relaxed text-graphite">
+                <Info className="mt-0.5 size-4 shrink-0 text-blueline" aria-hidden />
+                <span>
+                  If Ny-CLI is <strong className="text-paper">already signed in</strong> with this same account, your watch history syncs automatically through Cloud Firestore — you do not need to run localhost authorization again.
+                </span>
+              </div>
 
               {status === 'error' ? (
-                <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-left text-sm text-paper">
-                  <XCircle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden />
-                  <span>{errorMsg}</span>
+                <div className="flex flex-col gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-left text-sm text-paper">
+                  <div className="flex items-start gap-2">
+                    <XCircle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden />
+                    <span>{errorMsg}</span>
+                  </div>
+                  <p className="pl-6 text-xs text-graphite">
+                    If you are actively running the Ny-CLI login prompt on HTTPS, allow your browser&apos;s Local Network Access prompt or complete sign-in in the tab Ny-CLI opened directly.
+                  </p>
                 </div>
               ) : null}
 
               <div className="flex gap-2">
                 <Link
-                  href="/"
+                  href="/library"
                   className="press flex h-11 flex-1 items-center justify-center rounded-md border border-rule bg-ink-0 text-sm text-paper hover:border-blueline"
                 >
-                  Cancel
+                  Open library
                 </Link>
                 <button
                   type="button"

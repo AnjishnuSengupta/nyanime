@@ -187,6 +187,8 @@ export function PlayerShell({
   const touchStart = useRef<{ x: number; y: number; vol: number; bri: number; active: boolean } | null>(null)
   const completedSent = useRef(false)
   const lastSavedTickRef = useRef(0)
+  const lastCloudSyncRef = useRef(0)
+  const latestTimeRef = useRef({ currentTime: 0, duration: fallbackTotal })
 
   const audio = userState.playback.audio
   const dub = audio === 'dub'
@@ -301,12 +303,53 @@ export function PlayerShell({
     restoredProgressRef.current = false
     completedSent.current = false
     lastSavedTickRef.current = savedAt
+    lastCloudSyncRef.current = 0
+    latestTimeRef.current = { currentTime: savedAt, duration: fallbackTotal }
     setCurrentTime(savedAt)
     setDurationSec(fallbackTotal)
     setNextCancelled(false)
     setNextCountdown(null)
     setPlaying(false)
   }, [animeId, episode, fallbackTotal])
+
+  // Flush unsynced watch progress to Firestore when leaving the page or hiding the tab
+  useEffect(() => {
+    const flush = () => {
+      if (completedSent.current) return
+      const { currentTime: ct, duration: dur } = latestTimeRef.current
+      if (ct <= 2) return
+      if (Date.now() - lastCloudSyncRef.current < 3000) return
+      lastCloudSyncRef.current = Date.now()
+      userActions.saveWatchProgress(
+        {
+          animeId,
+          episode,
+          title,
+          episodeTitle,
+          thumbnail: poster,
+          cover,
+          banner: poster,
+          color,
+          currentTime: ct,
+          duration: dur > 0 ? dur : fallbackTotal,
+          totalEpisodes: totalEpisodes ?? null,
+          category: audio,
+          malId: malId ?? null,
+        },
+        false,
+      )
+    }
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') flush()
+    }
+    document.addEventListener('visibilitychange', onHidden)
+    window.addEventListener('pagehide', flush)
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden)
+      window.removeEventListener('pagehide', flush)
+      flush()
+    }
+  }, [animeId, episode, title, episodeTitle, poster, cover, color, fallbackTotal, totalEpisodes, audio, malId])
 
   // Apply Sub (English primary) / Dub (Off) subtitle defaults on episode or audio toggle
   useEffect(() => {
@@ -827,9 +870,14 @@ export function PlayerShell({
           const dur = Number(msg.duration ?? 0)
           if (Number.isFinite(ct) && ct >= 0) {
             setCurrentTime(ct)
+            const effectiveDur = Number.isFinite(dur) && dur > 0 ? dur : total
             if (Number.isFinite(dur) && dur > 0) setDurationSec(dur)
+            latestTimeRef.current = { currentTime: ct, duration: effectiveDur }
             if (Math.abs(ct - lastSavedTickRef.current) >= 5) {
               lastSavedTickRef.current = ct
+              const nowMs = Date.now()
+              const shouldSyncCloud = nowMs - lastCloudSyncRef.current >= 15_000
+              if (shouldSyncCloud) lastCloudSyncRef.current = nowMs
               userActions.saveWatchProgress(
                 {
                   animeId,
@@ -838,11 +886,16 @@ export function PlayerShell({
                   episodeTitle,
                   thumbnail: poster,
                   cover,
+                  banner: poster,
                   color,
                   currentTime: ct,
-                  duration: dur > 0 ? dur : total,
+                  duration: effectiveDur,
+                  totalEpisodes: totalEpisodes ?? null,
+                  category: audio,
+                  malId: malId ?? null,
                 },
-                false
+                false,
+                { skipCloudSync: !shouldSyncCloud },
               )
             }
           }
@@ -1253,14 +1306,14 @@ export function PlayerShell({
                 setStage({ status: 'ready', label: 'Ready' })
               }}
               onPlay={() => setPlaying(true)}
-              onPause={() => setPlaying(false)}
-              onTimeUpdate={(e) => {
+              onPause={(e) => {
+                setPlaying(false)
                 const vid = e.currentTarget
                 const ct = vid.currentTime
                 const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : total
-                setCurrentTime(ct)
-                if (Math.abs(ct - lastSavedTickRef.current) >= 5 && ct > 2) {
+                if (ct > 2 && !completedSent.current) {
                   lastSavedTickRef.current = ct
+                  lastCloudSyncRef.current = Date.now()
                   userActions.saveWatchProgress(
                     {
                       animeId,
@@ -1269,11 +1322,47 @@ export function PlayerShell({
                       episodeTitle,
                       thumbnail: poster,
                       cover,
+                      banner: poster,
                       color,
                       currentTime: ct,
                       duration: dur,
+                      totalEpisodes: totalEpisodes ?? null,
+                      category: audio,
+                      malId: malId ?? null,
                     },
-                    false
+                    false,
+                  )
+                }
+              }}
+              onTimeUpdate={(e) => {
+                const vid = e.currentTarget
+                const ct = vid.currentTime
+                const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : total
+                setCurrentTime(ct)
+                latestTimeRef.current = { currentTime: ct, duration: dur }
+                if (Math.abs(ct - lastSavedTickRef.current) >= 5 && ct > 2) {
+                  lastSavedTickRef.current = ct
+                  const nowMs = Date.now()
+                  const shouldSyncCloud = nowMs - lastCloudSyncRef.current >= 15_000
+                  if (shouldSyncCloud) lastCloudSyncRef.current = nowMs
+                  userActions.saveWatchProgress(
+                    {
+                      animeId,
+                      episode,
+                      title,
+                      episodeTitle,
+                      thumbnail: poster,
+                      cover,
+                      banner: poster,
+                      color,
+                      currentTime: ct,
+                      duration: dur,
+                      totalEpisodes: totalEpisodes ?? null,
+                      category: audio,
+                      malId: malId ?? null,
+                    },
+                    false,
+                    { skipCloudSync: !shouldSyncCloud },
                   )
                 }
               }}
@@ -1281,6 +1370,7 @@ export function PlayerShell({
                 setPlaying(false)
                 if (!completedSent.current) {
                   completedSent.current = true
+                  lastCloudSyncRef.current = Date.now()
                   userActions.saveWatchProgress(
                     {
                       animeId,
@@ -1289,11 +1379,15 @@ export function PlayerShell({
                       episodeTitle,
                       thumbnail: poster,
                       cover,
+                      banner: poster,
                       color,
                       currentTime: total,
                       duration: total,
+                      totalEpisodes: totalEpisodes ?? null,
+                      category: audio,
+                      malId: malId ?? null,
                     },
-                    true
+                    true,
                   )
                 }
               }}

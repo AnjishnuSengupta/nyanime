@@ -4,22 +4,39 @@ import Image from 'next/image'
 import Link from 'next/link'
 import { useMemo, useState } from 'react'
 import { LayoutGroup, motion, Reorder } from 'motion/react'
-import { ArrowDown, ArrowUp, GripVertical, Heart, Play, Star, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, GripVertical, Heart, Play, RefreshCw, RotateCcw, Star, Trash2 } from 'lucide-react'
 import { PageTransition } from '@/components/shell/page-transition'
 import { PegHoles } from '@/components/cel/motifs'
+import { triggerCloudSyncNow } from '@/components/shell/firebase-sync'
+import { isFirebaseConfigured } from '@/lib/firebase'
 import { formatLabel, scoreLabel } from '@/lib/format'
-import { type HistoryEntry, type LibraryStatus, type SavedAnime, useUserState, userActions } from '@/lib/user-store'
+import {
+  type HistoryEntry,
+  type LibraryStatus,
+  type SavedAnime,
+  useSyncStatus,
+  useUserState,
+  userActions,
+} from '@/lib/user-store'
 import { cn } from '@/lib/utils'
 
-type TabKey = 'watching' | 'plan' | 'completed' | 'favorites' | 'history'
+type TabKey = 'watching' | 'plan' | 'completed' | 'rewatched' | 'favorites' | 'history'
 
 const TABS: { key: TabKey; label: string }[] = [
   { key: 'watching', label: 'Watching' },
   { key: 'plan', label: 'Plan to watch' },
   { key: 'completed', label: 'Completed' },
+  { key: 'rewatched', label: 'Re-watched' },
   { key: 'favorites', label: 'Favorites' },
   { key: 'history', label: 'History' },
 ]
+
+function formatDurationClock(seconds?: number): string {
+  const s = Math.max(0, Math.floor(seconds || 0))
+  const m = Math.floor(s / 60)
+  const rem = s % 60
+  return `${m}:${String(rem).padStart(2, '0')}`
+}
 
 function dayGroupLabel(ts: number) {
   const d = new Date(ts)
@@ -35,19 +52,56 @@ function dayGroupLabel(ts: number) {
 
 export default function LibraryPage() {
   const state = useUserState()
+  const syncStatus = useSyncStatus()
   const [tab, setTab] = useState<TabKey>('watching')
   const allSaved = useMemo(() => Object.values(state.library), [state.library])
 
-  const watching = useMemo(
-    () => allSaved.filter((a) => a.status === 'watching').sort((a, b) => b.updatedAt - a.updatedAt),
-    [allSaved],
-  )
+  const watching = useMemo(() => {
+    const map = new Map<number, SavedAnime>()
+    for (const a of allSaved) {
+      if (a.status === 'watching') map.set(a.id, a)
+    }
+    // Safety net: include any in-progress anime not yet promoted in library
+    for (const prog of Object.values(state.progress)) {
+      if (!state.library[prog.animeId]) {
+        map.set(prog.animeId, {
+          id: prog.animeId,
+          title: prog.title,
+          native: null,
+          cover: prog.cover ?? prog.thumbnail,
+          banner: prog.banner ?? prog.thumbnail,
+          color: prog.color,
+          format: null,
+          seasonYear: null,
+          averageScore: null,
+          episodes: prog.totalEpisodes ?? null,
+          nextAiringEpisode: null,
+          status: 'watching',
+          rewatched: false,
+          rewatchCount: 0,
+          favorite: false,
+          favoriteOrder: prog.updatedAt,
+          watchedEpisodes: [],
+          updatedAt: prog.updatedAt,
+        })
+      }
+    }
+    return [...map.values()].sort((a, b) => {
+      const aTs = Math.max(a.updatedAt, state.progress[a.id]?.updatedAt ?? 0)
+      const bTs = Math.max(b.updatedAt, state.progress[b.id]?.updatedAt ?? 0)
+      return bTs - aTs
+    })
+  }, [allSaved, state.library, state.progress])
   const plan = useMemo(
     () => allSaved.filter((a) => a.status === 'plan').sort((a, b) => b.updatedAt - a.updatedAt),
     [allSaved],
   )
   const completed = useMemo(
     () => allSaved.filter((a) => a.status === 'completed').sort((a, b) => b.updatedAt - a.updatedAt),
+    [allSaved],
+  )
+  const rewatched = useMemo(
+    () => allSaved.filter((a) => Boolean(a.rewatched)).sort((a, b) => b.updatedAt - a.updatedAt),
     [allSaved],
   )
   const favorites = useMemo(
@@ -78,9 +132,31 @@ export default function LibraryPage() {
   return (
     <PageTransition>
       <div className="mx-auto flex max-w-[1536px] flex-col gap-8 px-4 pt-24 md:px-8 lg:pt-28">
-        <header className="flex flex-col gap-1">
-          <p className="font-condensed text-sm uppercase tracking-wide text-graphite">Binder</p>
-          <h1 className="font-expanded text-3xl font-extrabold text-balance md:text-5xl">Your light table</h1>
+        <header className="flex flex-wrap items-end justify-between gap-4">
+          <div className="flex flex-col gap-1">
+            <p className="font-condensed text-sm uppercase tracking-wide text-graphite">Binder</p>
+            <h1 className="font-expanded text-3xl font-extrabold text-balance md:text-5xl">Your light table</h1>
+          </div>
+          {isFirebaseConfigured && state.user.uid ? (
+            <button
+              type="button"
+              disabled={syncStatus.state === 'syncing'}
+              onClick={() => void triggerCloudSyncNow()}
+              className="press flex h-10 items-center gap-2 rounded-md border border-rule bg-ink-1 px-3.5 text-sm text-paper hover:border-blueline disabled:opacity-60"
+            >
+              <RefreshCw
+                className={cn('size-3.5 text-blueline', syncStatus.state === 'syncing' && 'animate-spin')}
+                aria-hidden
+              />
+              <span>
+                {syncStatus.state === 'syncing'
+                  ? 'Syncing...'
+                  : syncStatus.state === 'error'
+                    ? 'Retry sync'
+                    : 'Sync cloud'}
+              </span>
+            </button>
+          ) : null}
         </header>
 
         <LayoutGroup id="library-tabs">
@@ -134,6 +210,12 @@ export default function LibraryPage() {
                   <li key={item.id} className="flex flex-col gap-3 rounded-lg border border-rule bg-ink-1 p-3">
                     <Link href={`/watch/${item.id}/${Math.max(1, ep)}`} className="press group relative aspect-video overflow-hidden rounded-md bg-ink-0">
                       {thumb ? <Image src={thumb} alt={item.title} fill sizes="(min-width: 1024px) 33vw, 100vw" className="object-cover" /> : null}
+                      {item.rewatched ? (
+                        <span className="absolute left-2 top-2 flex items-center gap-1 rounded bg-blueline px-2 py-0.5 font-condensed text-xs uppercase text-[var(--on-blueline)]">
+                          <RotateCcw className="size-3" aria-hidden />
+                          {item.rewatchCount && item.rewatchCount > 1 ? `Rewatch ×${item.rewatchCount}` : 'Re-watching'}
+                        </span>
+                      ) : null}
                       <span className="absolute right-2 top-2 rounded bg-ink-0/85 px-2 py-0.5 font-condensed text-sm text-paper tabular">
                         {`EP ${Math.max(1, ep)}`}
                       </span>
@@ -180,6 +262,15 @@ export default function LibraryPage() {
             items={tab === 'plan' ? plan : completed}
             emptyLabel={tab === 'plan' ? 'Your Plan to watch shelf is empty.' : 'No completed anime yet.'}
             status={tab}
+          />
+        ) : null}
+
+        {tab === 'rewatched' ? (
+          <SavedGrid
+            items={rewatched}
+            emptyLabel="Anime you re-watch after completing will appear here."
+            status="watching"
+            showRewatchBadge
           />
         ) : null}
 
@@ -281,7 +372,17 @@ export default function LibraryPage() {
                         <Link href={`/watch/${h.animeId}/${h.episode}`} className="min-w-0 flex-1">
                           <p className="truncate font-medium text-paper hover:text-blueline">{h.title}</p>
                           <p className="text-sm text-graphite tabular">
-                            {`EP ${h.episode}${h.episodeTitle ? ` · ${h.episodeTitle}` : ''}`}
+                            {[
+                              `EP ${h.episode}`,
+                              h.episodeTitle || null,
+                              h.watchTime && h.duration
+                                ? `${formatDurationClock(h.watchTime)} / ${formatDurationClock(h.duration)}`
+                                : null,
+                              h.progress !== undefined && h.progress > 0 ? `${h.progress}%` : null,
+                              h.category ? h.category.toUpperCase() : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </p>
                         </Link>
                         <button
@@ -304,7 +405,17 @@ export default function LibraryPage() {
   )
 }
 
-function SavedGrid({ items, emptyLabel, status }: { items: SavedAnime[]; emptyLabel: string; status: LibraryStatus }) {
+function SavedGrid({
+  items,
+  emptyLabel,
+  status,
+  showRewatchBadge = false,
+}: {
+  items: SavedAnime[]
+  emptyLabel: string
+  status: LibraryStatus
+  showRewatchBadge?: boolean
+}) {
   if (items.length === 0) return <EmptyBinder label={emptyLabel} />
   return (
     <ul className="grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-3 lg:grid-cols-5 lg:gap-x-6 2xl:grid-cols-6">
@@ -319,6 +430,12 @@ function SavedGrid({ items, emptyLabel, status }: { items: SavedAnime[]; emptyLa
               >
                 {item.cover ? (
                   <Image src={item.cover} alt={`${item.title} poster`} fill sizes="(min-width: 1280px) 16vw, 45vw" className="object-cover" />
+                ) : null}
+                {showRewatchBadge && item.rewatched ? (
+                  <span className="absolute left-2 top-2 flex items-center gap-1 rounded bg-blueline px-2 py-0.5 font-condensed text-xs uppercase text-[var(--on-blueline)]">
+                    <RotateCcw className="size-3" aria-hidden />
+                    {item.rewatchCount && item.rewatchCount > 1 ? `×${item.rewatchCount}` : 'Re-watched'}
+                  </span>
                 ) : null}
               </div>
               <h3 className="mt-3 line-clamp-2 text-sm font-medium text-paper">{item.title}</h3>

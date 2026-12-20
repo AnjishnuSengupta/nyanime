@@ -13,6 +13,7 @@ import {
   registerWithFirebase,
   signInWithGoogleFirebase,
 } from '@/lib/firebase-auth'
+import { triggerCloudSyncNow } from '@/components/shell/firebase-sync'
 import { userActions } from '@/lib/user-store'
 
 export type AuthPoster = {
@@ -99,6 +100,7 @@ export function AuthSplit({ mode, posters }: { mode: 'signin' | 'signup'; poster
           ? await registerWithFirebase(displayName, email, password)
           : await loginWithFirebase(email, password)
       userActions.signIn(profile.username, profile.email, profile.id, profile.avatar)
+      void triggerCloudSyncNow()
       router.push(getNextRoute())
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed.')
@@ -119,6 +121,7 @@ export function AuthSplit({ mode, posters }: { mode: 'signin' | 'signup'; poster
     try {
       const profile = await signInWithGoogleFirebase()
       userActions.signIn(profile.username, profile.email, profile.id, profile.avatar)
+      void triggerCloudSyncNow()
       router.push(getNextRoute())
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Google Sign-In failed.')

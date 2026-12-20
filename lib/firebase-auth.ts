@@ -4,6 +4,11 @@ import type { User } from 'firebase/auth'
 import type { Timestamp } from 'firebase/firestore'
 import { AVATARS } from './avatars'
 import { getFirebaseClient, isFirebaseConfigured } from './firebase'
+import {
+  buildCanonicalHistoryItem,
+  historyRecordMatchesTarget,
+  type WatchCategory,
+} from './history-sync'
 
 export interface FirestoreWatchlistItem {
   animeId: number
@@ -17,13 +22,15 @@ export interface FirestoreFavoriteItem {
 
 export interface FirestoreHistoryItem {
   animeId: number
+  anilistId?: number
+  malId?: number
   episodeId: number
   progress: number
   timestamp: number
   watchTime?: number
   duration?: number
   totalEpisodes?: number
-  category?: 'sub' | 'dub'
+  category?: WatchCategory
   lastWatched: Date | Timestamp | string
   animeTitle?: string
   animeSlug?: string
@@ -107,6 +114,20 @@ export async function ensureUserDocument(
   }
 }
 
+function parseProfileSnapshot(userId: string, data: Record<string, unknown>): FirestoreUserProfile {
+  const createdAtRaw = data.createdAt as { toDate?: () => Date } | undefined
+  return {
+    id: userId,
+    username: typeof data.username === 'string' && data.username ? data.username : 'Animator',
+    email: typeof data.email === 'string' ? data.email : '',
+    avatar: (typeof data.avatar === 'string' ? data.avatar : null) ?? null,
+    createdAt: createdAtRaw?.toDate ? createdAtRaw.toDate() : new Date(),
+    watchlist: Array.isArray(data.watchlist) ? (data.watchlist as FirestoreWatchlistItem[]) : [],
+    history: Array.isArray(data.history) ? (data.history as FirestoreHistoryItem[]) : [],
+    favorites: Array.isArray(data.favorites) ? (data.favorites as FirestoreFavoriteItem[]) : [],
+  }
+}
+
 export async function getUserDocument(userId: string): Promise<FirestoreUserProfile | null> {
   if (!isFirebaseConfigured) return null
   try {
@@ -115,20 +136,32 @@ export async function getUserDocument(userId: string): Promise<FirestoreUserProf
     const { doc, getDoc } = await import('firebase/firestore')
     const snap = await getDoc(doc(client.db, 'users', userId))
     if (!snap.exists()) return null
-    const data = snap.data()
-    return {
-      id: userId,
-      username: data.username || 'Animator',
-      email: data.email || '',
-      avatar: data.avatar ?? null,
-      createdAt: data.createdAt?.toDate ? data.createdAt.toDate() : new Date(),
-      watchlist: Array.isArray(data.watchlist) ? data.watchlist : [],
-      history: Array.isArray(data.history) ? data.history : [],
-      favorites: Array.isArray(data.favorites) ? data.favorites : [],
-    }
+    return parseProfileSnapshot(userId, snap.data() as Record<string, unknown>)
   } catch {
     return null
   }
+}
+
+export async function subscribeUserDocument(
+  userId: string,
+  onProfile: (profile: FirestoreUserProfile) => void,
+  onError?: (err: unknown) => void,
+): Promise<() => void> {
+  if (!isFirebaseConfigured) return () => {}
+  const client = await getFirebaseClient()
+  if (!client) return () => {}
+  const { doc, onSnapshot } = await import('firebase/firestore')
+  const ref = doc(client.db, 'users', userId)
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return
+      onProfile(parseProfileSnapshot(userId, snap.data() as Record<string, unknown>))
+    },
+    (err) => {
+      onError?.(err)
+    },
+  )
 }
 
 export async function registerWithFirebase(
@@ -251,11 +284,13 @@ export async function syncWatchlistToFirebase(
   try {
     const client = await getFirebaseClient()
     if (!client) return
-    const { doc, getDoc, updateDoc } = await import('firebase/firestore')
+    const { doc, getDoc, setDoc } = await import('firebase/firestore')
     const ref = doc(client.db, 'users', userId)
     const snap = await getDoc(ref)
-    if (!snap.exists()) return
-    const current = Array.isArray(snap.data().watchlist) ? (snap.data().watchlist as FirestoreWatchlistItem[]) : []
+    const current =
+      snap.exists() && Array.isArray(snap.data().watchlist)
+        ? (snap.data().watchlist as FirestoreWatchlistItem[])
+        : []
     let updated: FirestoreWatchlistItem[]
     if (action === 'add') {
       if (current.some((item) => Number(item.animeId) === animeId)) return
@@ -263,7 +298,7 @@ export async function syncWatchlistToFirebase(
     } else {
       updated = current.filter((item) => Number(item.animeId) !== animeId)
     }
-    await updateDoc(ref, { watchlist: updated })
+    await setDoc(ref, { watchlist: updated }, { merge: true })
   } catch {
     // Non-fatal background sync
   }
@@ -278,11 +313,13 @@ export async function syncFavoriteToFirebase(
   try {
     const client = await getFirebaseClient()
     if (!client) return
-    const { doc, getDoc, updateDoc } = await import('firebase/firestore')
+    const { doc, getDoc, setDoc } = await import('firebase/firestore')
     const ref = doc(client.db, 'users', userId)
     const snap = await getDoc(ref)
-    if (!snap.exists()) return
-    const current = Array.isArray(snap.data().favorites) ? (snap.data().favorites as FirestoreFavoriteItem[]) : []
+    const current =
+      snap.exists() && Array.isArray(snap.data().favorites)
+        ? (snap.data().favorites as FirestoreFavoriteItem[])
+        : []
     let updated: FirestoreFavoriteItem[]
     if (action === 'add') {
       if (current.some((item) => Number(item.animeId) === animeId)) return
@@ -290,7 +327,88 @@ export async function syncFavoriteToFirebase(
     } else {
       updated = current.filter((item) => Number(item.animeId) !== animeId)
     }
-    await updateDoc(ref, { favorites: updated })
+    await setDoc(ref, { favorites: updated }, { merge: true })
+  } catch {
+    // Non-fatal background sync
+  }
+}
+
+export interface HistorySyncPayload {
+  animeId: number
+  anilistId?: number
+  malId?: number
+  episodeId: number
+  progress: number
+  timestamp: number
+  watchTime?: number
+  duration?: number
+  totalEpisodes?: number
+  category?: WatchCategory
+  animeTitle?: string
+  lastWatched?: Date
+}
+
+export async function syncHistoryBatchToFirebase(
+  userId: string,
+  entries: HistorySyncPayload[]
+): Promise<void> {
+  if (!isFirebaseConfigured || !entries.length) return
+  try {
+    const client = await getFirebaseClient()
+    if (!client) return
+    const { doc, getDoc, setDoc } = await import('firebase/firestore')
+    const ref = doc(client.db, 'users', userId)
+    const snap = await getDoc(ref)
+    const current =
+      snap.exists() && Array.isArray(snap.data().history)
+        ? ([...snap.data().history] as FirestoreHistoryItem[])
+        : []
+
+    let working = current
+    for (const entry of entries) {
+      const anilistId = entry.anilistId || entry.animeId
+      const canonical = buildCanonicalHistoryItem({
+        animeId: anilistId,
+        anilistId,
+        malId: entry.malId,
+        animeSlug: `anilist::${anilistId}`,
+        animeTitle: entry.animeTitle || `Anime #${anilistId}`,
+        episodeId: entry.episodeId,
+        progress: entry.progress,
+        watchTime: entry.watchTime ?? entry.timestamp,
+        duration: entry.duration ?? 0,
+        totalEpisodes: entry.totalEpisodes ?? 0,
+        category: entry.category ?? 'sub',
+        lastWatched: entry.lastWatched ?? new Date(),
+      })
+
+      const target = {
+        animeId: canonical.animeId,
+        anilistId: canonical.anilistId,
+        malId: canonical.malId,
+        animeSlug: canonical.animeSlug,
+        animeTitle: canonical.animeTitle,
+      }
+      const matching = working.filter((i) => historyRecordMatchesTarget(i, target))
+      working = working.filter((i) => !historyRecordMatchesTarget(i, target))
+      const existing = matching[0]
+
+      if (existing) {
+        working.unshift({
+          ...existing,
+          ...canonical,
+          ...(existing.malId && !canonical.malId ? { malId: existing.malId } : {}),
+          ...(existing.totalEpisodes && !canonical.totalEpisodes
+            ? { totalEpisodes: existing.totalEpisodes }
+            : {}),
+          ...(existing.duration && !canonical.duration ? { duration: existing.duration } : {}),
+        })
+      } else {
+        working.unshift(canonical)
+      }
+    }
+
+    await setDoc(ref, { history: working.slice(0, 100) }, { merge: true })
   } catch {
     // Non-fatal background sync
   }
@@ -298,13 +416,15 @@ export async function syncFavoriteToFirebase(
 
 export async function syncHistoryToFirebase(
   userId: string,
-  entry: {
-    animeId: number
-    episodeId: number
-    progress: number
-    timestamp: number
-    animeTitle?: string
-  }
+  entry: HistorySyncPayload
+): Promise<void> {
+  await syncHistoryBatchToFirebase(userId, [entry])
+}
+
+export async function removeHistoryFromFirebase(
+  userId: string,
+  animeId: number,
+  extra?: { malId?: number; animeSlug?: string; animeTitle?: string }
 ): Promise<void> {
   if (!isFirebaseConfigured) return
   try {
@@ -315,39 +435,31 @@ export async function syncHistoryToFirebase(
     const snap = await getDoc(ref)
     if (!snap.exists()) return
     const current = Array.isArray(snap.data().history) ? (snap.data().history as FirestoreHistoryItem[]) : []
-    const existingIndex = current.findIndex((i) => Number(i.animeId) === entry.animeId)
-    const item: FirestoreHistoryItem = {
-      animeId: entry.animeId,
-      episodeId: entry.episodeId,
-      progress: entry.progress,
-      timestamp: entry.timestamp,
-      lastWatched: new Date(),
-      animeSlug: `anilist::${entry.animeId}`,
-      ...(entry.animeTitle ? { animeTitle: entry.animeTitle } : {}),
+    const next = current.filter(
+      (i) =>
+        !historyRecordMatchesTarget(i, {
+          animeId,
+          anilistId: animeId,
+          malId: extra?.malId,
+          animeSlug: extra?.animeSlug ?? `anilist::${animeId}`,
+          animeTitle: extra?.animeTitle,
+        })
+    )
+    if (next.length !== current.length) {
+      await updateDoc(ref, { history: next })
     }
-    const updated = [...current]
-    if (existingIndex >= 0) {
-      updated[existingIndex] = { ...updated[existingIndex], ...item }
-    } else {
-      updated.unshift(item)
-    }
-    await updateDoc(ref, { history: updated.slice(0, 100) })
   } catch {
-    // Non-fatal background sync
+    // Non-fatal
   }
 }
 
-export async function removeHistoryFromFirebase(userId: string, animeId: number): Promise<void> {
+export async function clearHistoryInFirebase(userId: string): Promise<void> {
   if (!isFirebaseConfigured) return
   try {
     const client = await getFirebaseClient()
     if (!client) return
-    const { doc, getDoc, updateDoc } = await import('firebase/firestore')
-    const ref = doc(client.db, 'users', userId)
-    const snap = await getDoc(ref)
-    if (!snap.exists()) return
-    const current = Array.isArray(snap.data().history) ? (snap.data().history as FirestoreHistoryItem[]) : []
-    await updateDoc(ref, { history: current.filter((i) => Number(i.animeId) !== animeId) })
+    const { doc, setDoc } = await import('firebase/firestore')
+    await setDoc(doc(client.db, 'users', userId), { history: [] }, { merge: true })
   } catch {
     // Non-fatal
   }

@@ -1,33 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { ensureCliUserDoc, getAdminFirestore, resolveCliFirebaseUid } from '@/lib/firebase-admin'
+import {
+  normalizeFirestoreHistoryItem,
+  type RawCloudHistoryRecord,
+} from '@/lib/history-sync'
 import { resolveAnimeMetadata } from '@/lib/streaming/providers'
 import { handleCliSyncWatch } from '../sync-watch/route'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
-
-interface RawHistoryRecord {
-  animeId?: number
-  animeSlug?: string
-  animeTitle?: string
-  episodeId?: number
-  category?: string
-  progress?: number
-  watchTime?: number
-  timestamp?: number
-  duration?: number
-  totalEpisodes?: number
-  lastWatched?: { toDate?: () => Date } | string | number
-}
-
-function toMs(val: RawHistoryRecord['lastWatched'], fallbackSec?: number): number {
-  if (val && typeof val === 'object' && typeof val.toDate === 'function') {
-    return val.toDate().getTime()
-  }
-  const primitive = typeof val === 'string' || typeof val === 'number' ? val : (fallbackSec || 0) * 1000
-  const d = new Date(primitive)
-  return Number.isFinite(d.getTime()) ? d.getTime() : Date.now()
-}
 
 export async function GET(req: NextRequest) {
   try {
@@ -51,43 +32,53 @@ export async function GET(req: NextRequest) {
     }
 
     const userData = userDoc.data() || {}
-    const rawHistory: RawHistoryRecord[] = Array.isArray(userData.history) ? [...userData.history] : []
+    const rawHistory: RawCloudHistoryRecord[] = Array.isArray(userData.history) ? [...userData.history] : []
 
-    rawHistory.sort((a, b) => toMs(b.lastWatched, b.timestamp) - toMs(a.lastWatched, a.timestamp))
+    const normalized = rawHistory
+      .map((item) => normalizeFirestoreHistoryItem(item))
+      .filter((item): item is NonNullable<typeof item> => Boolean(item))
+      .sort((a, b) => b.lastWatchedMs - a.lastWatchedMs)
 
     const history = await Promise.all(
-      rawHistory.slice(0, 50).map(async (item) => {
-        const lastWatchedMs = toMs(item.lastWatched, item.timestamp)
-        const numericId = Number(item.animeId) || 0
+      normalized.slice(0, 50).map(async (item) => {
+        let anilistId = item.anilistId
+        let malId = item.malId
+        let animeSlug = item.animeSlug
+        let animeTitle = item.animeTitle
+        let totalEpisodes = item.totalEpisodes
 
-        let animeSlug = typeof item.animeSlug === 'string' ? item.animeSlug.trim() : ''
-        let animeTitle = typeof item.animeTitle === 'string' ? item.animeTitle.trim() : ''
-        let totalEpisodes = Number(item.totalEpisodes) || 0
-
-        if (numericId > 0 && (!animeSlug || !animeTitle)) {
-          const meta = await resolveAnimeMetadata(numericId, { malId: numericId }).catch(() => null)
+        if ((!animeSlug || !animeTitle || /^Anime #\d+$/.test(animeTitle)) && (anilistId > 0 || malId > 0)) {
+          const meta = await resolveAnimeMetadata(anilistId || malId, {
+            ...(malId > 0 ? { malId } : {}),
+          }).catch(() => null)
           if (meta) {
-            if (!animeSlug) animeSlug = meta.anilistId ? `anilist::${meta.anilistId}` : `mal::${numericId}`
-            if (!animeTitle) animeTitle = meta.titles?.english || meta.titles?.romaji || `Anime #${numericId}`
+            if (!anilistId && meta.anilistId) anilistId = meta.anilistId
+            if (!malId && meta.malId) malId = meta.malId
+            if (anilistId > 0) animeSlug = `anilist::${anilistId}`
+            else if (malId > 0 && !animeSlug) animeSlug = `mal::${malId}`
+            if (!animeTitle || /^Anime #\d+$/.test(animeTitle)) {
+              animeTitle = meta.titles?.english || meta.titles?.romaji || animeTitle
+            }
             if (!totalEpisodes && meta.episodeCount) totalEpisodes = meta.episodeCount
           }
         }
-        if (!animeSlug && numericId > 0) animeSlug = `mal::${numericId}`
 
         return {
-          animeId: numericId,
+          animeId: anilistId || malId || item.animeId,
+          ...(anilistId > 0 ? { anilistId } : {}),
+          ...(malId > 0 ? { malId } : {}),
           animeSlug,
           animeTitle,
-          episodeNum: Number(item.episodeId) || 1,
-          category: item.category === 'dub' ? 'dub' : 'sub',
-          progress: Number(item.progress) || 0,
-          watchTime: Number(item.watchTime ?? item.timestamp) || 0,
-          duration: Number(item.duration) || 0,
+          episodeNum: item.episodeId,
+          category: item.category,
+          progress: item.progress,
+          watchTime: item.watchTime,
+          duration: item.duration,
           totalEpisodes,
-          timestamp: lastWatchedMs,
-          lastWatched: new Date(lastWatchedMs).toISOString(),
+          timestamp: item.lastWatchedMs,
+          lastWatched: new Date(item.lastWatchedMs).toISOString(),
         }
-      })
+      }),
     )
 
     return NextResponse.json({ success: true, history })

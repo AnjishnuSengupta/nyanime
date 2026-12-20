@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getAdminFirestore, resolveCliFirebaseUid } from '@/lib/firebase-admin'
+import { historyRecordMatchesTarget, type RawCloudHistoryRecord } from '@/lib/history-sync'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -21,8 +22,10 @@ export async function DELETE(
     }
 
     const { animeId } = await context.params
-    const rawTarget = String(animeId || '').trim()
-    const numericTarget = Number(rawTarget)
+    const rawTarget = decodeURIComponent(String(animeId || '')).trim()
+    const anilistMatch = rawTarget.match(/^anilist::(\d+)$/i)
+    const malMatch = rawTarget.match(/^mal::(\d+)$/i)
+    const numericTarget = Number(rawTarget) || 0
     const db = getAdminFirestore()
     const userRef = db.collection('users').doc(firebaseUid)
     const userDoc = await userRef.get()
@@ -31,14 +34,16 @@ export async function DELETE(
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
     }
 
-    const currentHistory = Array.isArray(userDoc.data()?.history) ? userDoc.data()!.history : []
-    const filtered = currentHistory.filter((item: { animeId?: number; animeSlug?: string }) => {
-      if (Number.isFinite(numericTarget) && numericTarget > 0 && Number(item.animeId) === numericTarget) {
-        return false
-      }
-      if (rawTarget && item.animeSlug === rawTarget) return false
-      return true
-    })
+    const currentHistory = Array.isArray(userDoc.data()?.history)
+      ? (userDoc.data()!.history as RawCloudHistoryRecord[])
+      : []
+    const target = {
+      animeId: anilistMatch ? Number(anilistMatch[1]) : malMatch ? Number(malMatch[1]) : numericTarget,
+      anilistId: anilistMatch ? Number(anilistMatch[1]) : undefined,
+      malId: malMatch ? Number(malMatch[1]) : undefined,
+      animeSlug: anilistMatch || malMatch ? rawTarget : undefined,
+    }
+    const filtered = currentHistory.filter((item) => !historyRecordMatchesTarget(item, target))
 
     await userRef.update({ history: filtered })
     return NextResponse.json({ success: true })

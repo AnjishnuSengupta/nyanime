@@ -3,19 +3,21 @@
 import Link from 'next/link'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Check, Download, KeyRound, LogOut, Moon, Sun, Terminal } from 'lucide-react'
+import { Check, Download, KeyRound, LogOut, Moon, RefreshCw, Sun, Terminal } from 'lucide-react'
 import { PageTransition } from '@/components/shell/page-transition'
 import { PegHoles } from '@/components/cel/motifs'
+import { triggerCloudSyncNow } from '@/components/shell/firebase-sync'
 import { getInstallPrompt, subscribeInstallPrompt, triggerPwaInstall } from '@/components/shell/theme-sync'
 import { AVATARS, findAvatarIdByUrl, getAvatar, resolveAvatar } from '@/lib/avatars'
 import { AvatarBadge } from '@/components/ui/avatar-badge'
 import { isFirebaseConfigured } from '@/lib/firebase'
 import { updatePasswordFirebase } from '@/lib/firebase-auth'
-import { useUserState, userActions } from '@/lib/user-store'
+import { useSyncStatus, useUserState, userActions } from '@/lib/user-store'
 import { cn } from '@/lib/utils'
 
 export default function ProfilePage() {
   const state = useUserState()
+  const syncStatus = useSyncStatus()
   const [name, setName] = useState(state.user.name)
   useEffect(() => {
     setName(state.user.name)
@@ -182,21 +184,60 @@ export default function ProfilePage() {
                 checked={state.alertsEnabled}
                 onToggle={() => userActions.setAlertsEnabled(!state.alertsEnabled)}
               />
-              <div className="flex items-center justify-between gap-4 border-t border-rule pt-3 text-sm">
-                <span className="text-graphite">Sync status</span>
-                <span className="flex items-center gap-2 text-paper">
-                  <span className="size-2 rounded-full bg-blueline" aria-hidden />
-                  {isFirebaseConfigured && state.user.uid
-                    ? `Cloud Firestore · ${Object.keys(state.library).length} saved`
-                    : `Local browser store · ${Object.keys(state.library).length} saved`}
-                </span>
+              <div className="flex flex-col gap-2 border-t border-rule pt-3 text-sm">
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-graphite">Sync status</span>
+                  <span className="flex items-center gap-2 text-paper">
+                    <span
+                      className={cn(
+                        'size-2 rounded-full',
+                        syncStatus.state === 'error' ? 'bg-destructive' : 'bg-blueline',
+                        syncStatus.state === 'syncing' && 'animate-pulse',
+                      )}
+                      aria-hidden
+                    />
+                    {isFirebaseConfigured && state.user.uid
+                      ? syncStatus.state === 'syncing'
+                        ? 'Syncing Cloud Firestore...'
+                        : `Cloud Firestore · ${Object.keys(state.library).length} saved · ${state.history.length} history`
+                      : `Local browser store · ${Object.keys(state.library).length} saved`}
+                  </span>
+                </div>
+                {isFirebaseConfigured && state.user.uid ? (
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs text-graphite">
+                      {syncStatus.state === 'error'
+                        ? syncStatus.error || 'Sync failed — try again.'
+                        : syncStatus.lastSyncedAt
+                          ? `Last synced ${new Date(syncStatus.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                          : 'Auto-syncs live with Ny-CLI'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={syncStatus.state === 'syncing'}
+                      onClick={() => void triggerCloudSyncNow()}
+                      className="press inline-flex items-center gap-1.5 text-xs font-medium text-blueline hover:underline disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={cn('size-3.5', syncStatus.state === 'syncing' && 'animate-spin')}
+                        aria-hidden
+                      />
+                      Sync now
+                    </button>
+                  </div>
+                ) : null}
               </div>
-              <div className="flex items-center justify-between gap-4 border-t border-rule pt-3 text-sm">
-                <span className="text-graphite">Terminal sync</span>
-                <Link href="/cli-login" className="flex items-center gap-1.5 text-blueline hover:underline">
-                  <Terminal className="size-4" aria-hidden />
-                  Authorize Ny-CLI
-                </Link>
+              <div className="flex flex-col gap-1 border-t border-rule pt-3 text-sm">
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-graphite">Terminal sync</span>
+                  <Link href="/cli-login" className="flex items-center gap-1.5 text-blueline hover:underline">
+                    <Terminal className="size-4" aria-hidden />
+                    Authorize Ny-CLI
+                  </Link>
+                </div>
+                <p className="text-xs text-graphite">
+                  Already signed into Ny-CLI with the same account? Watch history syncs automatically via Cloud Firestore — no localhost authorization needed.
+                </p>
               </div>
             </div>
 

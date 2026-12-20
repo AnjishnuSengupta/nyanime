@@ -5,6 +5,11 @@ import {
   resolveCliAnimeMetadata,
   resolveCliFirebaseUid,
 } from '@/lib/firebase-admin'
+import {
+  buildCanonicalHistoryItem,
+  historyRecordMatchesTarget,
+  type RawCloudHistoryRecord,
+} from '@/lib/history-sync'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -27,6 +32,7 @@ export async function handleCliSyncWatch(req: NextRequest) {
     const animeTitle = body.animeTitle
     const episodeNum = body.episodeNum
     const providedMalId = body.malId
+    const providedAnilistId = body.anilistId
     const category = body.category
     const watchTime = body.watchTime
     const duration = body.duration
@@ -45,7 +51,12 @@ export async function handleCliSyncWatch(req: NextRequest) {
       return NextResponse.json({ error: 'Field length exceeds maximum allowed' }, { status: 400 })
     }
 
-    const resolvedMeta = await resolveCliAnimeMetadata({ animeSlug, animeTitle, providedMalId })
+    const resolvedMeta = await resolveCliAnimeMetadata({
+      animeSlug,
+      animeTitle,
+      providedMalId,
+      providedAnilistId,
+    })
     const db = getAdminFirestore()
 
     let userRef
@@ -57,43 +68,45 @@ export async function handleCliSyncWatch(req: NextRequest) {
     }
 
     const userData = userDoc.data() || {}
-    let history = Array.isArray(userData.history) ? [...userData.history] : []
+    let history = Array.isArray(userData.history) ? ([...userData.history] as RawCloudHistoryRecord[]) : []
 
-    const animeId = resolvedMeta.malId
     const parsedEp = parseInt(String(episodeNum ?? '1'), 10)
     const episodeId = Number.isSafeInteger(parsedEp) && parsedEp > 0 ? parsedEp : 1
-    const parsedWatchTime = Math.max(0, Math.floor(Number(watchTime) || 0))
-    const parsedDuration = Math.max(0, Math.floor(Number(duration) || 0))
-    const parsedTotalEps = Math.max(0, Math.floor(Number(totalEpisodes) || 0))
-    const computedProgress =
-      parsedDuration > 0
-        ? Math.min(100, Math.round((parsedWatchTime / parsedDuration) * 100))
-        : Math.max(0, Math.min(100, Math.round(Number(providedProgress) || 0)))
-
-    const existingIndex = history.findIndex((item: { animeId?: number; animeSlug?: string }) => {
-      if (animeId > 0 && Number(item.animeId) === animeId) return true
-      return Boolean(resolvedMeta.animeSlug && item.animeSlug === resolvedMeta.animeSlug)
-    })
-
-    const now = new Date()
-    const newEntry = {
-      animeId,
-      episodeId,
-      progress: computedProgress,
-      timestamp: parsedWatchTime,
-      watchTime: parsedWatchTime,
-      duration: parsedDuration,
-      totalEpisodes: parsedTotalEps,
-      category: category === 'dub' ? 'dub' : 'sub',
-      lastWatched: now,
+    const newEntry = buildCanonicalHistoryItem({
+      animeId: resolvedMeta.anilistId || resolvedMeta.malId || 0,
+      anilistId: resolvedMeta.anilistId,
+      malId: resolvedMeta.malId,
       animeSlug: resolvedMeta.animeSlug,
       animeTitle: resolvedMeta.animeTitle,
-    }
+      episodeId,
+      progress: Number(providedProgress) || 0,
+      watchTime: Number(watchTime) || 0,
+      duration: Number(duration) || 0,
+      totalEpisodes: Number(totalEpisodes) || 0,
+      category: category === 'dub' ? 'dub' : 'sub',
+      lastWatched: new Date(),
+    })
 
-    if (existingIndex >= 0) {
-      const existing = history[existingIndex] as Record<string, unknown>
-      history.splice(existingIndex, 1)
-      history.unshift({ ...existing, ...newEntry })
+    const target = {
+      animeId: newEntry.animeId,
+      anilistId: newEntry.anilistId,
+      malId: newEntry.malId,
+      animeSlug: newEntry.animeSlug,
+      animeTitle: newEntry.animeTitle,
+    }
+    const matching = history.filter((item) => historyRecordMatchesTarget(item, target))
+    history = history.filter((item) => !historyRecordMatchesTarget(item, target))
+    const mergedExisting = matching[0]
+    if (mergedExisting) {
+      history.unshift({
+        ...mergedExisting,
+        ...newEntry,
+        ...(mergedExisting.malId && !newEntry.malId ? { malId: mergedExisting.malId } : {}),
+        ...(mergedExisting.anilistId && !newEntry.anilistId ? { anilistId: mergedExisting.anilistId } : {}),
+        ...(mergedExisting.totalEpisodes && !newEntry.totalEpisodes
+          ? { totalEpisodes: mergedExisting.totalEpisodes }
+          : {}),
+      })
     } else {
       history.unshift(newEntry)
     }
@@ -104,8 +117,10 @@ export async function handleCliSyncWatch(req: NextRequest) {
     return NextResponse.json({
       success: true,
       message: 'Watch history synced',
-      malId: animeId,
-      animeSlug: resolvedMeta.animeSlug,
+      animeId: newEntry.animeId,
+      anilistId: newEntry.anilistId || 0,
+      malId: newEntry.malId || 0,
+      animeSlug: newEntry.animeSlug,
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Internal server error'

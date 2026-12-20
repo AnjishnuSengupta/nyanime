@@ -119,8 +119,10 @@ export function CommentsSection({ animeId }: { animeId: number }) {
   const [body, setBody] = useState('')
   const [replyFor, setReplyFor] = useState<string | null>(null)
   const [replyText, setReplyText] = useState('')
+  const [honeypot, setHoneypot] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [replySubmitting, setReplySubmitting] = useState(false)
+  const [lastComment, setLastComment] = useState<{ text: string; at: number } | null>(null)
   const [loading, setLoading] = useState(isFirebaseConfigured)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -189,7 +191,12 @@ export function CommentsSection({ animeId }: { animeId: number }) {
     setSubmitting(true)
     setActionError(null)
     try {
-      await postFirestoreComment(animeId, activeUid, state.user.name, userAvatar.url, clean, null)
+      await postFirestoreComment(animeId, activeUid, state.user.name, userAvatar.url, clean, null, {
+        honeypot,
+        lastText: lastComment?.text ?? null,
+        lastPostedAt: lastComment?.at ?? null,
+      })
+      setLastComment({ text: clean, at: Date.now() })
       setBody('')
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Unable to post comment.')
@@ -209,7 +216,12 @@ export function CommentsSection({ animeId }: { animeId: number }) {
     setReplySubmitting(true)
     setActionError(null)
     try {
-      await postFirestoreComment(animeId, activeUid, state.user.name, userAvatar.url, clean, parentId)
+      await postFirestoreComment(animeId, activeUid, state.user.name, userAvatar.url, clean, parentId, {
+        honeypot,
+        lastText: lastComment?.text ?? null,
+        lastPostedAt: lastComment?.at ?? null,
+      })
+      setLastComment({ text: clean, at: Date.now() })
       setReplyText('')
       setReplyFor(null)
     } catch (err) {
@@ -259,7 +271,19 @@ export function CommentsSection({ animeId }: { animeId: number }) {
       </div>
 
       {canPost ? (
-        <form onSubmit={submit} className="flex flex-col gap-3 rounded-lg border border-rule bg-ink-1 p-4">
+        <form onSubmit={submit} className="relative flex flex-col gap-3 rounded-lg border border-rule bg-ink-1 p-4">
+          <div aria-hidden="true" className="pointer-events-none absolute -left-[9999px] h-0 w-0 overflow-hidden">
+            <label htmlFor="comment-website">Website</label>
+            <input
+              id="comment-website"
+              type="text"
+              name="website"
+              tabIndex={-1}
+              autoComplete="off"
+              value={honeypot}
+              onChange={(e) => setHoneypot(e.target.value)}
+            />
+          </div>
           <div className="flex items-start gap-3">
             <AvatarBadge
               avatar={userAvatar.url}

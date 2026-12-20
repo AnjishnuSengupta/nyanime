@@ -1,8 +1,17 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { quickSearch } from '@/lib/anilist'
 import { displayTitle, formatLabel, scoreLabel } from '@/lib/format'
+import { checkRateLimit, getClientIp } from '@/lib/rate-limit'
 
 export async function GET(req: NextRequest) {
+  const ip = getClientIp(req)
+  const rl = checkRateLimit(`search:${ip}`, { max: 60, windowMs: 60 * 1000 })
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { anime: [], characters: [], studios: [], error: 'Too many search requests. Slow down.' },
+      { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } },
+    )
+  }
   const q = req.nextUrl.searchParams.get('q')?.trim().slice(0, 80) ?? ''
   if (q.length < 2) return NextResponse.json({ anime: [], characters: [], studios: [] })
   try {

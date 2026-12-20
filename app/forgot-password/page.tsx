@@ -1,23 +1,39 @@
 'use client'
 
 import Link from 'next/link'
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { ArrowLeft, Mail } from 'lucide-react'
+import { TurnstileWidget, isTurnstileConfigured, type TurnstileWidgetHandle } from '@/components/auth/turnstile-widget'
 import { PegHoles } from '@/components/cel/motifs'
 import { PageTransition } from '@/components/shell/page-transition'
+import { validateEmailPolicy } from '@/lib/email-guard'
 import { isFirebaseConfigured } from '@/lib/firebase'
 import { sendResetPasswordEmailFirebase } from '@/lib/firebase-auth'
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('')
+  const [website, setWebsite] = useState('')
+  const [turnstileToken, setTurnstileToken] = useState('')
   const [sending, setSending] = useState(false)
   const [sent, setSent] = useState(false)
   const [error, setError] = useState('')
+  const mountedAtRef = useRef<number>(Date.now())
+  const turnstileRef = useRef<TurnstileWidgetHandle>(null)
+  const handleTurnstileToken = useCallback((tok: string) => setTurnstileToken(tok), [])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!email.includes('@')) {
-      setError('Enter a valid email address.')
+    if (website.trim()) {
+      setError('Unable to complete request.')
+      return
+    }
+    const emailCheck = validateEmailPolicy(email)
+    if (!emailCheck.ok) {
+      setError(emailCheck.reason)
+      return
+    }
+    if (isTurnstileConfigured && !turnstileToken) {
+      setError('Please complete the human verification challenge.')
       return
     }
     if (!isFirebaseConfigured) {
@@ -27,10 +43,26 @@ export default function ForgotPasswordPage() {
     setError('')
     setSending(true)
     try {
-      await sendResetPasswordEmailFirebase(email)
+      const guardRes = await fetch('/api/auth/guard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: emailCheck.normalized,
+          action: 'reset',
+          website,
+          elapsedMs: Date.now() - mountedAtRef.current,
+          ...(turnstileToken ? { turnstileToken } : {}),
+        }),
+      })
+      if (!guardRes.ok) {
+        const guardData = (await guardRes.json().catch(() => ({}))) as { error?: string }
+        throw new Error(guardData.error || 'Request blocked by security check.')
+      }
+      await sendResetPasswordEmailFirebase(emailCheck.normalized)
       setSent(true)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to send reset link.')
+      turnstileRef.current?.reset()
     } finally {
       setSending(false)
     }
@@ -80,6 +112,19 @@ export default function ForgotPasswordPage() {
                   />
                 </div>
               </label>
+              <div aria-hidden="true" className="pointer-events-none absolute -left-[9999px] h-0 w-0 overflow-hidden">
+                <label htmlFor="reset-website">Website</label>
+                <input
+                  id="reset-website"
+                  type="text"
+                  name="website"
+                  tabIndex={-1}
+                  autoComplete="off"
+                  value={website}
+                  onChange={(e) => setWebsite(e.target.value)}
+                />
+              </div>
+              <TurnstileWidget ref={turnstileRef} action="reset" onToken={handleTurnstileToken} />
               {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
               <button
                 type="submit"

@@ -3,6 +3,7 @@
 import type { User } from 'firebase/auth'
 import type { Timestamp } from 'firebase/firestore'
 import { AVATARS } from './avatars'
+import { validateEmailPolicy } from './email-guard'
 import { getFirebaseClient, isFirebaseConfigured } from './firebase'
 import {
   buildCanonicalHistoryItem,
@@ -169,12 +170,15 @@ export async function registerWithFirebase(
   email: string,
   password: string
 ): Promise<FirestoreUserProfile> {
+  const emailCheck = validateEmailPolicy(email)
+  if (!emailCheck.ok) throw new Error(emailCheck.reason)
   const client = await getFirebaseClient()
   if (!client) throw new Error('Firebase Auth is not configured.')
   try {
-    const { createUserWithEmailAndPassword, updateProfile } = await import('firebase/auth')
-    const cred = await createUserWithEmailAndPassword(client.auth, email, password)
+    const { createUserWithEmailAndPassword, sendEmailVerification, updateProfile } = await import('firebase/auth')
+    const cred = await createUserWithEmailAndPassword(client.auth, emailCheck.normalized, password)
     await updateProfile(cred.user, { displayName: username })
+    void sendEmailVerification(cred.user).catch(() => {})
     return await ensureUserDocument(cred.user, { username })
   } catch (err) {
     throw formatAuthError(err, 'Registration failed.')
@@ -182,11 +186,13 @@ export async function registerWithFirebase(
 }
 
 export async function loginWithFirebase(email: string, password: string): Promise<FirestoreUserProfile> {
+  const emailCheck = validateEmailPolicy(email)
+  if (!emailCheck.ok) throw new Error(emailCheck.reason)
   const client = await getFirebaseClient()
   if (!client) throw new Error('Firebase Auth is not configured.')
   try {
     const { signInWithEmailAndPassword } = await import('firebase/auth')
-    const cred = await signInWithEmailAndPassword(client.auth, email, password)
+    const cred = await signInWithEmailAndPassword(client.auth, emailCheck.normalized, password)
     return await ensureUserDocument(cred.user)
   } catch (err) {
     throw formatAuthError(err, 'Sign-in failed.')
@@ -197,8 +203,15 @@ export async function signInWithGoogleFirebase(): Promise<FirestoreUserProfile> 
   const client = await getFirebaseClient()
   if (!client) throw new Error('Google Sign-In is not configured.')
   try {
-    const { signInWithPopup } = await import('firebase/auth')
+    const { signInWithPopup, signOut } = await import('firebase/auth')
     const cred = await signInWithPopup(client.auth, client.googleProvider)
+    if (cred.user.email) {
+      const emailCheck = validateEmailPolicy(cred.user.email)
+      if (!emailCheck.ok) {
+        await signOut(client.auth).catch(() => {})
+        throw new Error(emailCheck.reason)
+      }
+    }
     return await ensureUserDocument(cred.user)
   } catch (err) {
     throw formatAuthError(err, 'Google Sign-In failed.')
@@ -214,11 +227,13 @@ export async function logoutFirebase(): Promise<void> {
 }
 
 export async function sendResetPasswordEmailFirebase(email: string): Promise<void> {
+  const emailCheck = validateEmailPolicy(email)
+  if (!emailCheck.ok) throw new Error(emailCheck.reason)
   const client = await getFirebaseClient()
   if (!client) throw new Error('Firebase Auth is not configured.')
   try {
     const { sendPasswordResetEmail } = await import('firebase/auth')
-    await sendPasswordResetEmail(client.auth, email, {
+    await sendPasswordResetEmail(client.auth, emailCheck.normalized, {
       url: `${window.location.origin}/reset-password`,
       handleCodeInApp: false,
     })

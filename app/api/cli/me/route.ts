@@ -24,7 +24,10 @@ export async function GET(req: NextRequest) {
     let userDoc
     try {
       ;({ userDoc } = await ensureCliUserDoc(db, firebaseUid))
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message === 'BLOCKED_EMAIL') {
+        return NextResponse.json({ valid: false, error: 'This account is not permitted.' }, { status: 403 })
+      }
       return NextResponse.json({ valid: false, error: 'User not found' }, { status: 404 })
     }
 

@@ -2,6 +2,7 @@ import { cert, getApps, initializeApp, type ServiceAccount } from 'firebase-admi
 import { getAuth, type Auth } from 'firebase-admin/auth'
 import { getFirestore, type Firestore } from 'firebase-admin/firestore'
 import type { NextRequest } from 'next/server'
+import { parseEnvList, validateEmailPolicy } from '@/lib/email-guard'
 import { resolveAnimeMetadata } from '@/lib/streaming/providers'
 import { providerFetch } from '@/lib/streaming/providers/http'
 
@@ -63,14 +64,27 @@ export async function resolveCliFirebaseUid(req: NextRequest): Promise<string | 
   return trimmed
 }
 
+function assertEmailAllowed(email?: string | null) {
+  if (!email) return
+  const check = validateEmailPolicy(email, {
+    blockedEmails: parseEnvList(process.env.BLOCKED_EMAILS),
+    blockedDomains: parseEnvList(process.env.BLOCKED_EMAIL_DOMAINS),
+  })
+  if (!check.ok && (check.code === 'blocked_email' || check.code === 'disposable_domain')) {
+    throw new Error('BLOCKED_EMAIL')
+  }
+}
+
 export async function ensureCliUserDoc(db: Firestore, firebaseUid: string) {
   const userRef = db.collection('users').doc(firebaseUid)
   const userDoc = await userRef.get()
   if (userDoc.exists) {
+    assertEmailAllowed(userDoc.data()?.email as string | undefined)
     return { userRef, userDoc }
   }
 
   const authRecord = await getAdminAuth().getUser(firebaseUid)
+  assertEmailAllowed(authRecord.email)
   const fallbackName = authRecord.displayName || authRecord.email?.split('@')[0] || 'AnimeFan'
   const initialDoc = {
     id: firebaseUid,

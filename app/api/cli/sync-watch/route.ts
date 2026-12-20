@@ -10,6 +10,7 @@ import {
   historyRecordMatchesTarget,
   type RawCloudHistoryRecord,
 } from '@/lib/history-sync'
+import { checkRateLimit, getClientIp } from '@/lib/rate-limit'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -25,6 +26,15 @@ export async function handleCliSyncWatch(req: NextRequest) {
 
     if (!firebaseUid) {
       return NextResponse.json({ error: 'Missing or invalid authentication credentials' }, { status: 401 })
+    }
+
+    const ip = getClientIp(req)
+    const rl = checkRateLimit(`cli-sync:${firebaseUid}:${ip}`, { max: 60, windowMs: 60 * 1000 })
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: 'Rate limit exceeded. Please slow down.' },
+        { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } },
+      )
     }
 
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
@@ -63,7 +73,11 @@ export async function handleCliSyncWatch(req: NextRequest) {
     let userDoc
     try {
       ;({ userRef, userDoc } = await ensureCliUserDoc(db, firebaseUid))
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : ''
+      if (msg === 'BLOCKED_EMAIL') {
+        return NextResponse.json({ error: 'This account is not permitted.' }, { status: 403 })
+      }
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
     }
 

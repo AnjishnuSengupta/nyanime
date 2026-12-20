@@ -3,10 +3,12 @@
 import Image from 'next/image'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowRight } from 'lucide-react'
+import { TurnstileWidget, isTurnstileConfigured, type TurnstileWidgetHandle } from '@/components/auth/turnstile-widget'
 import { PegHoles } from '@/components/cel/motifs'
 import { isLowEndDevice, useMediaQuery } from '@/hooks/use-client-env'
+import { validateEmailPolicy } from '@/lib/email-guard'
 import { isFirebaseConfigured } from '@/lib/firebase'
 import {
   loginWithFirebase,
@@ -31,8 +33,13 @@ export function AuthSplit({ mode, posters }: { mode: 'signin' | 'signup'; poster
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [website, setWebsite] = useState('')
+  const [turnstileToken, setTurnstileToken] = useState('')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const mountedAtRef = useRef<number>(Date.now())
+  const turnstileRef = useRef<TurnstileWidgetHandle>(null)
+  const handleTurnstileToken = useCallback((tok: string) => setTurnstileToken(tok), [])
 
   useEffect(() => {
     const el = stackRef.current
@@ -76,34 +83,60 @@ export function AuthSplit({ mode, posters }: { mode: 'signin' | 'signup'; poster
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!email.includes('@')) {
-      setError('Enter a valid email address.')
+    if (website.trim()) {
+      setError('Unable to complete request.')
+      return
+    }
+    const emailCheck = validateEmailPolicy(email)
+    if (!emailCheck.ok) {
+      setError(emailCheck.reason)
       return
     }
     if (password.length < 6) {
       setError('Password must be at least 6 characters.')
       return
     }
-    setError('')
-    const displayName = mode === 'signup' && name.trim() ? name.trim() : email.split('@')[0]
-
-    if (!isFirebaseConfigured) {
-      userActions.signIn(displayName, email)
-      router.push(getNextRoute())
+    if (isTurnstileConfigured && !turnstileToken) {
+      setError('Please complete the human verification challenge.')
       return
     }
+    setError('')
+    const displayName = mode === 'signup' && name.trim() ? name.trim() : emailCheck.normalized.split('@')[0]
 
     setSubmitting(true)
     try {
+      const guardRes = await fetch('/api/auth/guard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: emailCheck.normalized,
+          action: mode,
+          website,
+          elapsedMs: Date.now() - mountedAtRef.current,
+          ...(turnstileToken ? { turnstileToken } : {}),
+        }),
+      })
+      if (!guardRes.ok) {
+        const guardData = (await guardRes.json().catch(() => ({}))) as { error?: string }
+        throw new Error(guardData.error || 'Request blocked by security check.')
+      }
+
+      if (!isFirebaseConfigured) {
+        userActions.signIn(displayName, emailCheck.normalized)
+        router.push(getNextRoute())
+        return
+      }
+
       const profile =
         mode === 'signup'
-          ? await registerWithFirebase(displayName, email, password)
-          : await loginWithFirebase(email, password)
+          ? await registerWithFirebase(displayName, emailCheck.normalized, password)
+          : await loginWithFirebase(emailCheck.normalized, password)
       userActions.signIn(profile.username, profile.email, profile.id, profile.avatar)
       void triggerCloudSyncNow()
       router.push(getNextRoute())
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed.')
+      turnstileRef.current?.reset()
     } finally {
       setSubmitting(false)
     }
@@ -245,6 +278,22 @@ export function AuthSplit({ mode, posters }: { mode: 'signin' | 'signup'; poster
               className="h-12 rounded-md border border-rule bg-ink-0 px-3 text-base text-paper placeholder:text-graphite focus:border-blueline focus:outline-none"
             />
           </label>
+
+          {/* Honeypot trap for automated bots */}
+          <div aria-hidden="true" className="pointer-events-none absolute -left-[9999px] h-0 w-0 overflow-hidden">
+            <label htmlFor="auth-website">Website</label>
+            <input
+              id="auth-website"
+              type="text"
+              name="website"
+              tabIndex={-1}
+              autoComplete="off"
+              value={website}
+              onChange={(e) => setWebsite(e.target.value)}
+            />
+          </div>
+
+          <TurnstileWidget ref={turnstileRef} action={mode} onToken={handleTurnstileToken} />
 
           {error ? (
             <p role="alert" className="text-sm text-destructive">

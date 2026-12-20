@@ -1,6 +1,8 @@
 'use client'
 
 import type { Timestamp } from 'firebase/firestore'
+import { validateCommentSpam } from './comment-guard'
+import { validateEmailPolicy } from './email-guard'
 import { getFirebaseClient, isFirebaseConfigured } from './firebase'
 
 export interface FirestoreComment {
@@ -139,18 +141,28 @@ export async function postFirestoreComment(
   username: string,
   avatar: string | undefined,
   text: string,
-  parentCommentId: string | null = null
+  parentCommentId: string | null = null,
+  opts?: { honeypot?: string; lastText?: string | null; lastPostedAt?: number | null },
 ): Promise<void> {
   const client = await getFirebaseClient()
   if (!client) throw new Error('Firebase Firestore is not configured.')
-  const authUid = client.auth.currentUser?.uid
+  const currentUser = client.auth.currentUser
+  const authUid = currentUser?.uid
   if (!authUid) throw new Error('Please sign in with your account to post a comment.')
 
-  const cleanText = text.trim()
-  if (!cleanText || cleanText.length > 2000) {
-    throw new Error('Comment must be between 1 and 2000 characters.')
+  if (currentUser.email) {
+    const emailCheck = validateEmailPolicy(currentUser.email)
+    if (!emailCheck.ok && (emailCheck.code === 'blocked_email' || emailCheck.code === 'disposable_domain')) {
+      throw new Error('Your account is not permitted to post comments.')
+    }
   }
-  const cleanName = (username || client.auth.currentUser?.displayName || 'Animator').trim().slice(0, 100) || 'Animator'
+
+  const spamCheck = validateCommentSpam(text, opts)
+  if (!spamCheck.ok) {
+    throw new Error(spamCheck.reason)
+  }
+  const cleanText = spamCheck.text
+  const cleanName = (username || currentUser.displayName || 'Animator').trim().slice(0, 100) || 'Animator'
 
   const { addDoc, collection, serverTimestamp } = await import('firebase/firestore')
   try {

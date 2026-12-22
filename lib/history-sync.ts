@@ -77,6 +77,11 @@ export function normalizeTitleKey(title: unknown): string {
     .trim()
 }
 
+export function isPlaceholderTitle(title: unknown): boolean {
+  const clean = String(title ?? '').trim()
+  return !clean || /^Anime #\d+$/i.test(clean) || /^Untitled$/i.test(clean)
+}
+
 export function parseEpochMs(val: RawCloudHistoryRecord['lastWatched'], fallback?: number): number {
   if (val instanceof Date) {
     const ms = val.getTime()
@@ -268,8 +273,8 @@ function mergeRecords(winner: CanonicalHistoryRecord, fallback: CanonicalHistory
   const malId = winner.malId || fallback.malId || 0
   const animeId = anilistId || malId || winner.animeId || fallback.animeId || 0
   const animeSlug = anilistId > 0 ? `anilist::${anilistId}` : winner.animeSlug || fallback.animeSlug
-  const winnerTitleGeneric = /^Anime #\d+$/.test(winner.animeTitle) || winner.animeTitle === 'Untitled'
-  const fallbackTitleGeneric = /^Anime #\d+$/.test(fallback.animeTitle) || fallback.animeTitle === 'Untitled'
+  const winnerTitleGeneric = isPlaceholderTitle(winner.animeTitle)
+  const fallbackTitleGeneric = isPlaceholderTitle(fallback.animeTitle)
   const animeTitle = !winnerTitleGeneric
     ? winner.animeTitle
     : !fallbackTitleGeneric
@@ -444,7 +449,7 @@ export function buildCanonicalHistoryItem(input: {
     ...(anilistId > 0 ? { anilistId } : {}),
     ...(malId > 0 ? { malId } : {}),
     animeSlug,
-    animeTitle: input.animeTitle.trim() || `Anime #${canonicalId}`,
+    animeTitle: input.animeTitle.trim(),
     episodeId: Math.max(1, Math.floor(Number(input.episodeId) || 1)),
     progress,
     timestamp: watchTime,

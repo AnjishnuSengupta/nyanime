@@ -9,6 +9,7 @@ import {
   type FirestoreUserProfile,
 } from '@/lib/firebase-auth'
 import {
+  isPlaceholderTitle,
   localSnapshotsToCanonical,
   normalizeFirestoreHistoryItem,
   reconcileHistoryRecords,
@@ -38,10 +39,11 @@ interface AniListMetaNode {
   nextAiringEpisode: { episode: number; airingAt: number } | null
 }
 
+const FAILED_META_TTL_MS = 5 * 60 * 1000
 const metaCacheByAnilist = new Map<number, AniListMetaNode>()
 const metaCacheByMal = new Map<number, AniListMetaNode>()
-const failedAnilistIds = new Set<number>()
-const failedMalIds = new Set<number>()
+const failedAnilistUntil = new Map<number, number>()
+const failedMalUntil = new Map<number, number>()
 
 let activeUid: string | null = null
 const initialPushDoneForUid = new Set<string>()
@@ -62,8 +64,19 @@ const ANILIST_META_FIELDS = `
 `
 
 async function resolveMetadataBatch(anilistIds: number[], malIds: number[]): Promise<void> {
-  const missingAnilist = [...new Set(anilistIds.filter((id) => id > 0 && !metaCacheByAnilist.has(id) && !failedAnilistIds.has(id)))].slice(0, 50)
-  const missingMal = [...new Set(malIds.filter((id) => id > 0 && !metaCacheByMal.has(id) && !failedMalIds.has(id)))].slice(0, 50)
+  const now = Date.now()
+  const missingAnilist = [
+    ...new Set(
+      anilistIds.filter(
+        (id) => id > 0 && !metaCacheByAnilist.has(id) && (failedAnilistUntil.get(id) ?? 0) < now,
+      ),
+    ),
+  ].slice(0, 50)
+  const missingMal = [
+    ...new Set(
+      malIds.filter((id) => id > 0 && !metaCacheByMal.has(id) && (failedMalUntil.get(id) ?? 0) < now),
+    ),
+  ].slice(0, 50)
   if (!missingAnilist.length && !missingMal.length) return
 
   const parts: string[] = []
@@ -102,17 +115,24 @@ async function resolveMetadataBatch(anilistIds: number[], malIds: number[]): Pro
     const idNodes = json?.data?.byId?.media ?? []
     const malNodes = json?.data?.byMal?.media ?? []
     for (const node of [...idNodes, ...malNodes]) {
-      if (node?.id) metaCacheByAnilist.set(node.id, node)
-      if (node?.idMal) metaCacheByMal.set(node.idMal, node)
+      if (node?.id) {
+        metaCacheByAnilist.set(node.id, node)
+        failedAnilistUntil.delete(node.id)
+      }
+      if (node?.idMal) {
+        metaCacheByMal.set(node.idMal, node)
+        failedMalUntil.delete(node.idMal)
+      }
     }
+    const retryAfter = Date.now() + FAILED_META_TTL_MS
     for (const id of missingAnilist) {
-      if (!metaCacheByAnilist.has(id)) failedAnilistIds.add(id)
+      if (!metaCacheByAnilist.has(id)) failedAnilistUntil.set(id, retryAfter)
     }
     for (const id of missingMal) {
-      if (!metaCacheByMal.has(id)) failedMalIds.add(id)
+      if (!metaCacheByMal.has(id)) failedMalUntil.set(id, retryAfter)
     }
   } catch {
-    // Non-fatal: fallback to stored titles/IDs
+    // Non-fatal: do not cache transient network failures permanently
   }
 }
 
@@ -125,11 +145,29 @@ function getMetaForRecord(rec: CanonicalHistoryRecord): AniListMetaNode | undefi
     const byMal = metaCacheByMal.get(rec.malId)
     if (byMal) return byMal
   }
+  if (rec.animeId > 0) {
+    const byId = metaCacheByAnilist.get(rec.animeId)
+    if (byId) return byId
+    const byMal = metaCacheByMal.get(rec.animeId)
+    if (byMal) return byMal
+  }
   return undefined
 }
 
+function pickBestTitle(meta: AniListMetaNode | undefined, ...candidates: Array<string | undefined | null>): string {
+  const metaTitle = meta?.title.english || meta?.title.romaji || meta?.title.native || ''
+  if (!isPlaceholderTitle(metaTitle)) return metaTitle
+  for (const c of candidates) {
+    if (c && !isPlaceholderTitle(c)) return c.trim()
+  }
+  for (const c of candidates) {
+    if (c && c.trim()) return c.trim()
+  }
+  return ''
+}
+
 function metaToTitle(meta: AniListMetaNode | undefined, fallback: string): string {
-  return meta?.title.english || meta?.title.romaji || meta?.title.native || fallback
+  return pickBestTitle(meta, fallback) || fallback
 }
 
 function metaToSaved(
@@ -174,11 +212,12 @@ async function applyFirestoreProfile(uid: string, profile: FirestoreUserProfile,
     .map((f) => Number(f?.animeId))
     .filter((n) => Number.isInteger(n) && n > 0)
 
-  // First pass metadata fetch for both AniList IDs and MAL-only records from ny-cli
+  // First pass metadata fetch: for ambiguous IDs (no anilist:: or mal:: prefix), query BOTH spaces
   const anilistIdsToFetch = [
     ...watchlistIds,
     ...favoriteIds,
     ...normalizedCloudRaw.filter((r) => r.anilistId > 0).map((r) => r.anilistId),
+    ...normalizedCloudRaw.filter((r) => r.anilistId === 0 && r.malId > 0).map((r) => r.malId),
   ]
   const malIdsToFetch = normalizedCloudRaw
     .filter((r) => r.anilistId === 0 && r.malId > 0)
@@ -186,25 +225,29 @@ async function applyFirestoreProfile(uid: string, profile: FirestoreUserProfile,
 
   await resolveMetadataBatch(anilistIdsToFetch, malIdsToFetch)
 
-  // Upgrade any MAL-only cloud records with their resolved AniList ID
+  const healedTitlesToPush: CanonicalHistoryRecord[] = []
+
+  // Upgrade any MAL-only or placeholder-title cloud records with resolved AniList metadata
   const cloudRecords: CanonicalHistoryRecord[] = normalizedCloudRaw.map((rec) => {
     const meta = getMetaForRecord(rec)
     if (!meta) return rec
     const anilistId = meta.id
     const malId = rec.malId || meta.idMal || 0
-    return {
+    const nextTitle = pickBestTitle(meta, rec.animeTitle)
+    const upgraded: CanonicalHistoryRecord = {
       ...rec,
       animeId: anilistId,
       anilistId,
       malId,
       animeSlug: `anilist::${anilistId}`,
-      animeTitle:
-        rec.animeTitle && !/^Anime #\d+$/.test(rec.animeTitle)
-          ? rec.animeTitle
-          : metaToTitle(meta, rec.animeTitle),
+      animeTitle: nextTitle || rec.animeTitle,
       totalEpisodes: rec.totalEpisodes || meta.episodes || 0,
       duration: rec.duration || (meta.duration ? meta.duration * 60 : 0),
     }
+    if (isPlaceholderTitle(rec.animeTitle) && !isPlaceholderTitle(upgraded.animeTitle)) {
+      healedTitlesToPush.push(upgraded)
+    }
+    return upgraded
   })
 
   const snapshot = getUserSnapshot()
@@ -252,7 +295,13 @@ async function applyFirestoreProfile(uid: string, profile: FirestoreUserProfile,
     const canonicalId = meta?.id || rec.anilistId || rec.animeId
     if (!canonicalId) continue
 
-    const title = metaToTitle(meta, rec.animeTitle || `Anime #${canonicalId}`)
+    const key = `${canonicalId}:${rec.episodeId}`
+    const prevHist = historyByKey.get(key)
+    const prevProg = nextProgress[canonicalId]
+    const prevLibTitle = nextLibrary[canonicalId]?.title
+    const title =
+      pickBestTitle(meta, rec.animeTitle, prevProg?.title, prevHist?.title, prevLibTitle) ||
+      `Anime #${canonicalId}`
     const cover = meta?.coverImage.extraLarge ?? meta?.coverImage.large ?? nextLibrary[canonicalId]?.cover ?? null
     const banner = meta?.bannerImage ?? nextLibrary[canonicalId]?.banner ?? null
     const color = meta?.coverImage.color ?? nextLibrary[canonicalId]?.color ?? null
@@ -276,8 +325,6 @@ async function applyFirestoreProfile(uid: string, profile: FirestoreUserProfile,
     const isCompletedEp = rec.completed || pct >= 95
 
     // Update HistoryEntry
-    const key = `${canonicalId}:${rec.episodeId}`
-    const prevHist = historyByKey.get(key)
     if (!prevHist || rec.lastWatchedMs >= prevHist.watchedAt - 2000) {
       historyByKey.set(key, {
         key,
@@ -298,7 +345,6 @@ async function applyFirestoreProfile(uid: string, profile: FirestoreUserProfile,
     }
 
     // Update WatchProgress (for Continue Watching & Watching tab)
-    const prevProg = nextProgress[canonicalId]
     if (!isCompletedEp) {
       if (!prevProg || rec.lastWatchedMs >= prevProg.updatedAt - 2000) {
         nextProgress[canonicalId] = {
@@ -358,12 +404,22 @@ async function applyFirestoreProfile(uid: string, profile: FirestoreUserProfile,
     history: nextHistory,
   })
 
-  // One-time push of strictly-newer/local-only entries back up to Firestore per session UID
-  if (allowPushUp && !initialPushDoneForUid.has(uid) && toPush.length > 0) {
-    initialPushDoneForUid.add(uid)
+  // One-time push of strictly-newer/local-only entries + self-healed real titles back up to Firestore
+  const pushCandidates = [
+    ...(allowPushUp && !initialPushDoneForUid.has(uid) ? toPush : []),
+    ...healedTitlesToPush,
+  ].filter((r) => !isPlaceholderTitle(r.animeTitle))
+  const uniquePushMap = new Map<number, CanonicalHistoryRecord>()
+  for (const r of pushCandidates) {
+    const idKey = r.anilistId || r.animeId
+    if (idKey > 0 && !uniquePushMap.has(idKey)) uniquePushMap.set(idKey, r)
+  }
+  const finalPushList = [...uniquePushMap.values()].slice(0, 25)
+  if (finalPushList.length > 0) {
+    if (allowPushUp) initialPushDoneForUid.add(uid)
     await syncHistoryBatchToFirebase(
       uid,
-      toPush.slice(0, 25).map((r) => ({
+      finalPushList.map((r) => ({
         animeId: r.anilistId || r.animeId,
         anilistId: r.anilistId || undefined,
         malId: r.malId || undefined,

@@ -8,6 +8,7 @@ import { getFirebaseClient, isFirebaseConfigured } from './firebase'
 import {
   buildCanonicalHistoryItem,
   historyRecordMatchesTarget,
+  isPlaceholderTitle,
   type WatchCategory,
 } from './history-sync'
 
@@ -425,7 +426,7 @@ export async function syncHistoryBatchToFirebase(
         anilistId,
         malId: entry.malId,
         animeSlug: `anilist::${anilistId}`,
-        animeTitle: entry.animeTitle || `Anime #${anilistId}`,
+        animeTitle: entry.animeTitle || '',
         episodeId: entry.episodeId,
         progress: entry.progress,
         watchTime: entry.watchTime ?? entry.timestamp,
@@ -447,9 +448,15 @@ export async function syncHistoryBatchToFirebase(
       const existing = matching[0]
 
       if (existing) {
+        const preservedTitle = !isPlaceholderTitle(canonical.animeTitle)
+          ? canonical.animeTitle
+          : !isPlaceholderTitle(existing.animeTitle)
+            ? existing.animeTitle
+            : canonical.animeTitle || existing.animeTitle || ''
         working.unshift({
           ...existing,
           ...canonical,
+          ...(preservedTitle ? { animeTitle: preservedTitle } : {}),
           ...(existing.malId && !canonical.malId ? { malId: existing.malId } : {}),
           ...(existing.totalEpisodes && !canonical.totalEpisodes
             ? { totalEpisodes: existing.totalEpisodes }
@@ -457,7 +464,10 @@ export async function syncHistoryBatchToFirebase(
           ...(existing.duration && !canonical.duration ? { duration: existing.duration } : {}),
         })
       } else {
-        working.unshift(canonical)
+        working.unshift({
+          ...canonical,
+          ...(isPlaceholderTitle(canonical.animeTitle) ? { animeTitle: '' } : {}),
+        })
       }
     }
 

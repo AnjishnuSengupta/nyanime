@@ -4,6 +4,7 @@ import {
   buildCanonicalHistoryItem,
   extractRecordIds,
   historyRecordMatchesTarget,
+  isPlaceholderTitle,
   localSnapshotsToCanonical,
   normalizeFirestoreHistoryItem,
   reconcileHistoryRecords,
@@ -208,6 +209,48 @@ test('historyRecordMatchesTarget matches across AniList ID, MAL ID, slug, and ti
     true,
   )
   assert.equal(historyRecordMatchesTarget(legacyMalOnly, { animeId: 99999, anilistId: 99999 }), false)
+})
+
+test('placeholder title never overwrites a real title during reconciliation or build', () => {
+  assert.equal(isPlaceholderTitle('Anime #154587'), true)
+  assert.equal(isPlaceholderTitle('Untitled'), true)
+  assert.equal(isPlaceholderTitle(''), true)
+  assert.equal(isPlaceholderTitle("Frieren: Beyond Journey's End"), false)
+
+  const local = [
+    normalizeFirestoreHistoryItem({
+      animeId: 154587,
+      animeSlug: 'anilist::154587',
+      animeTitle: "Frieren: Beyond Journey's End",
+      episodeId: 4,
+      watchTime: 300,
+      duration: 1440,
+      lastWatched: '2026-12-20T10:00:00.000Z',
+    }),
+  ]
+  const cloud = [
+    normalizeFirestoreHistoryItem({
+      animeId: 154587,
+      animeSlug: 'anilist::154587',
+      animeTitle: 'Anime #154587',
+      episodeId: 5,
+      watchTime: 600,
+      duration: 1440,
+      lastWatched: '2026-12-20T12:00:00.000Z',
+    }),
+  ]
+  const { merged } = reconcileHistoryRecords(local, cloud)
+  assert.equal(merged.length, 1)
+  assert.equal(merged[0].episodeId, 5)
+  assert.equal(merged[0].animeTitle, "Frieren: Beyond Journey's End")
+
+  const built = buildCanonicalHistoryItem({
+    animeId: 154587,
+    anilistId: 154587,
+    animeTitle: '',
+    episodeId: 5,
+  })
+  assert.equal(built.animeTitle, '')
 })
 
 test('localSnapshotsToCanonical collapses progress + history per anime', () => {

@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useState } from 'react'
 import { Check, MoreHorizontal, Play, Trash2 } from 'lucide-react'
 import { SectionHeading } from '@/components/cel/motifs'
+import { isPlaceholderTitle } from '@/lib/history-sync'
 import { useUserState, userActions, type WatchProgress } from '@/lib/user-store'
 
 function formatLeft(current: number, duration: number) {
@@ -35,15 +36,24 @@ export function ContinueWatchingRail() {
         }
       />
       <ul className="rail -mx-4 gap-4 px-4 md:mx-0 md:px-0">
-        {items.map((item) => (
-          <ContinueCard
-            key={item.animeId}
-            item={item}
-            menuOpen={menuId === item.animeId}
-            onToggleMenu={() => setMenuId((id) => (id === item.animeId ? null : item.animeId))}
-            onCloseMenu={() => setMenuId(null)}
-          />
-        ))}
+        {items.map((item) => {
+          const libTitle = state.library[item.animeId]?.title
+          const histTitle = state.history.find((h) => h.animeId === item.animeId && !isPlaceholderTitle(h.title))?.title
+          const resolvedTitle = !isPlaceholderTitle(item.title)
+            ? item.title
+            : libTitle && !isPlaceholderTitle(libTitle)
+              ? libTitle
+              : histTitle || item.title
+          return (
+            <ContinueCard
+              key={item.animeId}
+              item={resolvedTitle === item.title ? item : { ...item, title: resolvedTitle }}
+              menuOpen={menuId === item.animeId}
+              onToggleMenu={() => setMenuId((id) => (id === item.animeId ? null : item.animeId))}
+              onCloseMenu={() => setMenuId(null)}
+            />
+          )
+        })}
       </ul>
     </section>
   )

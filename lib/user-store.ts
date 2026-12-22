@@ -104,6 +104,7 @@ export type UserState = {
     email: string
     avatarId: number
     photoUrl?: string | null
+    emailVerified?: boolean
   }
   theme: 'dark' | 'light'
   playback: {
@@ -271,7 +272,13 @@ export const userActions = {
   bumpVisit() {
     writeStore((s) => ({ ...s, visitCount: s.visitCount + 1 }))
   },
-  signIn(name: string, email: string, uid?: string, photoUrl?: string | null) {
+  signIn(
+    name: string,
+    email: string,
+    uid?: string,
+    photoUrl?: string | null,
+    emailVerified?: boolean,
+  ) {
     const matchedAvatarId = findAvatarIdByUrl(photoUrl)
     writeStore((s) => ({
       ...s,
@@ -283,6 +290,7 @@ export const userActions = {
         email: email.trim(),
         avatarId: matchedAvatarId ?? s.user.avatarId,
         photoUrl: photoUrl !== undefined ? photoUrl : s.user.photoUrl,
+        emailVerified: emailVerified !== undefined ? emailVerified : s.user.emailVerified,
       },
     }))
   },
@@ -291,7 +299,7 @@ export const userActions = {
     writeStore((s) => ({
       ...s,
       signedIn: false,
-      user: { ...s.user, uid: undefined, photoUrl: undefined },
+      user: { ...s.user, uid: undefined, photoUrl: undefined, emailVerified: undefined },
     }))
   },
   setTheme(theme: 'dark' | 'light') {

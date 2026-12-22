@@ -178,7 +178,10 @@ export async function registerWithFirebase(
     const { createUserWithEmailAndPassword, sendEmailVerification, updateProfile } = await import('firebase/auth')
     const cred = await createUserWithEmailAndPassword(client.auth, emailCheck.normalized, password)
     await updateProfile(cred.user, { displayName: username })
-    void sendEmailVerification(cred.user).catch(() => {})
+    void sendEmailVerification(cred.user, {
+      url: `${window.location.origin}/verify-email`,
+      handleCodeInApp: false,
+    }).catch(() => {})
     return await ensureUserDocument(cred.user, { username })
   } catch (err) {
     throw formatAuthError(err, 'Registration failed.')
@@ -240,6 +243,41 @@ export async function sendResetPasswordEmailFirebase(email: string): Promise<voi
   } catch (err) {
     throw formatAuthError(err, 'Failed to send reset link.')
   }
+}
+
+export async function sendVerificationEmailFirebase(): Promise<void> {
+  const client = await getFirebaseClient()
+  if (!client?.auth.currentUser) {
+    throw new Error('Sign in first to request a verification email.')
+  }
+  try {
+    const { sendEmailVerification } = await import('firebase/auth')
+    await sendEmailVerification(client.auth.currentUser, {
+      url: `${window.location.origin}/verify-email`,
+      handleCodeInApp: false,
+    })
+  } catch (err) {
+    throw formatAuthError(err, 'Unable to send verification email.')
+  }
+}
+
+export async function verifyEmailCodeFirebase(oobCode: string): Promise<boolean> {
+  const client = await getFirebaseClient()
+  if (!client) throw new Error('Firebase Auth is not configured.')
+  const { applyActionCode } = await import('firebase/auth')
+  await applyActionCode(client.auth, oobCode)
+  if (client.auth.currentUser) {
+    await client.auth.currentUser.reload().catch(() => {})
+    return Boolean(client.auth.currentUser.emailVerified)
+  }
+  return true
+}
+
+export async function refreshEmailVerifiedFirebase(): Promise<boolean> {
+  const client = await getFirebaseClient()
+  if (!client?.auth.currentUser) return false
+  await client.auth.currentUser.reload()
+  return Boolean(client.auth.currentUser.emailVerified)
 }
 
 export async function verifyResetCodeFirebase(oobCode: string): Promise<string> {

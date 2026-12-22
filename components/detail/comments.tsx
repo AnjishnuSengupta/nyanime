@@ -270,6 +270,15 @@ export function CommentsSection({ animeId }: { animeId: number }) {
         </span>
       </div>
 
+      {canPost && state.user.emailVerified === false ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blueline/30 bg-blueline/10 px-4 py-2.5 text-sm text-paper">
+          <span>Please verify your email address to help keep NyAnime spam-free.</span>
+          <Link href="/verify-email" className="font-medium text-blueline hover:underline">
+            Verify email
+          </Link>
+        </div>
+      ) : null}
+
       {canPost ? (
         <form onSubmit={submit} className="relative flex flex-col gap-3 rounded-lg border border-rule bg-ink-1 p-4">
           <div aria-hidden="true" className="pointer-events-none absolute -left-[9999px] h-0 w-0 overflow-hidden">

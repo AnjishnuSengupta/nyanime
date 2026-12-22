@@ -469,7 +469,13 @@ export function FirebaseSync() {
         const displayName =
           initialProfile?.username || fbUser.displayName || fbUser.email?.split('@')[0] || 'Animator'
         const email = initialProfile?.email || fbUser.email || ''
-        userActions.signIn(displayName, email, fbUser.uid, initialProfile?.avatar ?? fbUser.photoURL ?? null)
+        userActions.signIn(
+          displayName,
+          email,
+          fbUser.uid,
+          initialProfile?.avatar ?? fbUser.photoURL ?? null,
+          Boolean(fbUser.emailVerified),
+        )
 
         if (initialProfile) {
           await applyFirestoreProfile(fbUser.uid, initialProfile, true)

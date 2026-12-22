@@ -84,8 +84,24 @@ export default function ProfilePage() {
                 {`${activeAvatar.name} · ${activeAvatar.series}`}
               </p>
               <h1 className="font-expanded text-2xl font-extrabold md:text-4xl">{state.user.name}</h1>
-              <p className="text-sm text-graphite">
-                {state.signedIn ? state.user.email || 'Local studio session' : 'Guest desk · local sync active'}
+              <p className="flex flex-wrap items-center gap-2 text-sm text-graphite">
+                <span>
+                  {state.signedIn ? state.user.email || 'Local studio session' : 'Guest desk · local sync active'}
+                </span>
+                {state.signedIn && isFirebaseConfigured && state.user.uid ? (
+                  state.user.emailVerified ? (
+                    <span className="rounded bg-blueline/15 px-2 py-0.5 text-[11px] font-medium text-blueline">
+                      Verified
+                    </span>
+                  ) : (
+                    <Link
+                      href="/verify-email"
+                      className="rounded bg-destructive/15 px-2 py-0.5 text-[11px] font-medium text-destructive hover:underline"
+                    >
+                      Verify email
+                    </Link>
+                  )
+                ) : null}
               </p>
             </div>
           </div>

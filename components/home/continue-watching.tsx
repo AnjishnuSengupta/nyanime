@@ -3,7 +3,7 @@
 import Image from 'next/image'
 import Link from 'next/link'
 import { useState } from 'react'
-import { Check, MoreHorizontal, Play, Trash2 } from 'lucide-react'
+import { Check, MoreHorizontal, Play, Trash2, X } from 'lucide-react'
 import { SectionHeading } from '@/components/cel/motifs'
 import { isPlaceholderTitle } from '@/lib/history-sync'
 import { useUserState, userActions, type WatchProgress } from '@/lib/user-store'
@@ -75,6 +75,20 @@ function ContinueCard({
 
   return (
     <li className="group relative w-72 shrink-0 sm:w-80">
+      <button
+        type="button"
+        onClick={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          onCloseMenu()
+          userActions.removeProgress(item.animeId)
+        }}
+        aria-label={`Remove ${item.title} from continue watching`}
+        title="Remove from continue watching"
+        className="press absolute right-2 top-2 z-10 flex size-8 items-center justify-center rounded-full border border-rule/80 bg-ink-0/85 text-paper/85 backdrop-blur-sm transition-[opacity,color,border-color,background-color] duration-150 hover:border-paper/70 hover:bg-ink-0 hover:text-paper focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+      >
+        <X className="size-4" aria-hidden />
+      </button>
       <Link href={`/watch/${item.animeId}/${item.episode}`} prefetch={false} className="press flex flex-col gap-2">
         <div className="relative aspect-video overflow-hidden rounded-md border border-rule bg-ink-1">
           {thumb ? (

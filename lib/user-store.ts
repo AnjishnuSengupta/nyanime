@@ -551,16 +551,21 @@ export const userActions = {
     const current = readStore()
     const uid = current.user.uid
     const hist = current.history.find((h) => h.animeId === animeId)
+    const targetMalId = current.progress[animeId]?.malId ?? hist?.malId
+    const targetTitle = current.progress[animeId]?.title ?? hist?.title
     if (uid) {
       void removeHistoryFromFirebase(uid, animeId, {
-        malId: current.progress[animeId]?.malId ?? hist?.malId,
-        animeTitle: current.progress[animeId]?.title ?? hist?.title,
+        malId: targetMalId ?? undefined,
+        animeTitle: targetTitle,
       })
     }
     writeStore((s) => {
       const progress = { ...s.progress }
       delete progress[animeId]
-      return { ...s, progress }
+      const history = s.history.filter(
+        (h) => h.animeId !== animeId && !(targetMalId && h.malId && h.malId === targetMalId),
+      )
+      return { ...s, progress, history }
     })
   },
   markProgressWatched(mediaId: number, episode: number) {

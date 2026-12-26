@@ -1261,6 +1261,7 @@ export function PlayerShell({
               key={currentSource.id}
               src={currentSource.embedUrl || currentSource.url}
               title={`${title} Episode ${episode}`}
+              sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
               allowFullScreen
               allow="autoplay; fullscreen; picture-in-picture; encrypted-media; screen-wake-lock"
               referrerPolicy="origin"

@@ -78,12 +78,20 @@ export async function GET(
     )
 
     const uniqueDirectSources = []
-    const providerSeen = new Set<string>()
+    const seenDirectKeys = new Set<string>()
     directApiSources.sort((a, b) => (b.score || 0) - (a.score || 0))
     for (const src of directApiSources) {
-      if (!src.providerName || !providerSeen.has(src.providerName)) {
+      let urlKey = String(src.url || '')
+      try {
+        const parsed = new URL(urlKey)
+        urlKey = `${parsed.origin}${parsed.pathname}`
+      } catch {
+        // Keep raw URL string
+      }
+      const dedupeKey = src.providerName ? `${src.providerName}:${urlKey}` : urlKey
+      if (!seenDirectKeys.has(dedupeKey)) {
         uniqueDirectSources.push(src)
-        if (src.providerName) providerSeen.add(src.providerName)
+        seenDirectKeys.add(dedupeKey)
       }
     }
 
@@ -131,9 +139,19 @@ export async function GET(
             if (candidate.type === 'torrent') continue
             if (candidate.type === 'embed') {
               embedApiSources.push(candidate)
-            } else if (!candidate.providerName || !providerSeen.has(candidate.providerName)) {
-              uniqueDirectSources.push(candidate)
-              if (candidate.providerName) providerSeen.add(candidate.providerName)
+            } else {
+              let urlKey = String(candidate.url || '')
+              try {
+                const parsed = new URL(urlKey)
+                urlKey = `${parsed.origin}${parsed.pathname}`
+              } catch {
+                // Keep raw URL string
+              }
+              const dedupeKey = candidate.providerName ? `${candidate.providerName}:${urlKey}` : urlKey
+              if (!seenDirectKeys.has(dedupeKey)) {
+                uniqueDirectSources.push(candidate)
+                seenDirectKeys.add(dedupeKey)
+              }
             }
           }
           if (subtitleTracks.length === 0 && Array.isArray(relayData?.tracks)) {
@@ -158,12 +176,11 @@ export async function GET(
       }
     }
 
-    const orderedNormalSources = [...uniqueDirectSources, ...uniqueEmbedSources].map((src, idx) => ({
+    // Only surface sandboxed embed fallbacks when zero direct HLS/MP4 streams exist
+    const baseSources = uniqueDirectSources.length > 0 ? uniqueDirectSources : uniqueEmbedSources
+    const orderedNormalSources = baseSources.map((src, idx) => ({
       ...src,
-      quality:
-        (src.providerName || src.provider) === 'anikoto-embed'
-          ? 'Anikoto'
-          : `Server ${idx + 1}`,
+      quality: `Server ${idx + 1}`,
     }))
 
     if (IS_WORKERD && !wantTorrent && orderedNormalSources.length === 0) {

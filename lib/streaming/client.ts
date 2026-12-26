@@ -260,8 +260,6 @@ export async function fetchPlaybackSources(
     const s = rawSources[i]
     if (!s?.url || String(s.url).includes('megaplay.buzz/stream/mal/')) continue
     const isTorrent = s.type === 'torrent' || s.quality === 'torrent' || s.providerName === 'torrent'
-    const isAnikotoEmbed =
-      s.provider === 'anikoto-embed' || s.providerName === 'anikoto-embed' || s.quality === 'Anikoto'
     const srcTracks = normaliseSubtitleTracks([...(s.tracks || []), ...(s.subtitleTracks || [])])
     const mergedTracks = [...srcTracks]
     for (const rt of rootTracks) {
@@ -274,7 +272,7 @@ export async function fetchPlaybackSources(
 
     mapped.push({
       id: `${isTorrent ? 'torrent' : s.providerName || s.provider || 'srv'}-${i}-${params.episode}-${params.audio}`,
-      label: isTorrent ? 'torrent' : isAnikotoEmbed ? 'Anikoto' : `Server ${serverNumber++}`,
+      label: isTorrent ? 'torrent' : `Server ${serverNumber++}`,
       url: absUrl,
       directUrl: absUrl,
       embedUrl: absEmbed,

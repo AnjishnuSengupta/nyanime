@@ -57,6 +57,8 @@ export async function extractMegaPlayFromEmbedUrl({
   providerName,
   providerTier,
   signal,
+  timeoutMs = 5000,
+  skipData,
 }: {
   embedUrl: string
   referer: string
@@ -64,6 +66,8 @@ export async function extractMegaPlayFromEmbedUrl({
   providerName: string
   providerTier: number
   signal?: AbortSignal
+  timeoutMs?: number
+  skipData?: { intro?: [number, number] | number[]; outro?: [number, number] | number[] } | null
 }): Promise<ProviderStreamSource | null> {
   const parsedUrl = new URL(embedUrl)
   const host = parsedUrl.host
@@ -73,7 +77,7 @@ export async function extractMegaPlayFromEmbedUrl({
       'User-Agent': DEFAULT_UA,
       Referer: referer,
     },
-    timeoutMs: 6000,
+    timeoutMs,
     signal,
   })
   if (!htmlRes.ok) return null
@@ -98,7 +102,7 @@ export async function extractMegaPlayFromEmbedUrl({
       Referer: embedUrl,
       'X-Requested-With': 'XMLHttpRequest',
     },
-    timeoutMs: 6000,
+    timeoutMs,
     signal,
   })
   if (!sourcesRes.ok) return null
@@ -108,7 +112,15 @@ export async function extractMegaPlayFromEmbedUrl({
   if (!m3u8Url && data.enc) {
     m3u8Url = (await decryptMegaplayEnc(data.enc)) ?? undefined
   }
-  if (!m3u8Url) return null
+  if (!m3u8Url || !/^https?:\/\//i.test(m3u8Url)) return null
+
+  const toSkipTuple = (raw?: { start?: number; end?: number } | number[] | null) => {
+    if (Array.isArray(raw) && raw.length >= 2) {
+      return parseSkipRange({ start: Number(raw[0]), end: Number(raw[1]) })
+    }
+    if (raw && !Array.isArray(raw)) return parseSkipRange(raw)
+    return null
+  }
 
   const subtitleTracks: RawSubtitleTrack[] = []
   const seenSub = new Set<string>()
@@ -131,8 +143,8 @@ export async function extractMegaPlayFromEmbedUrl({
       Referer: `https://${host}/`,
     },
     subtitleTracks,
-    intro: parseSkipRange(data.intro),
-    outro: parseSkipRange(data.outro),
+    intro: toSkipTuple(data.intro) ?? toSkipTuple(skipData?.intro),
+    outro: toSkipTuple(data.outro) ?? toSkipTuple(skipData?.outro),
     audioKind,
     provider: providerName,
     tier: providerTier,

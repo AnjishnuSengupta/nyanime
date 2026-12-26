@@ -5,7 +5,7 @@ import type { ProviderStreamSource } from './zokoanime'
 export const name = 'hianime'
 export const tier = 1
 
-const BASE_URL = 'https://hianime.at'
+const BASE_URL = 'https://hianime.fm'
 
 async function fetchPage<T = string>(
   url: string,

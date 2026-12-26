@@ -63,12 +63,23 @@ function isLocalBrowser(): boolean {
  * to Cloudflare Stream Edge Direct last, so streaming keeps working even if
  * Cloudflare Worker daily quota hits 0.
  */
+export function getExtraRelayOrigins(): string[] {
+  const raw = process.env.NEXT_PUBLIC_RELAY_POOL?.trim()
+  if (!raw) return []
+  return raw
+    .split(',')
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
+    .filter((entry) => /^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(entry))
+}
+
 export function getStreamProxyOrigins(): string[] {
   if (isLocalBrowser()) return ['']
 
   const configured = process.env.NEXT_PUBLIC_STREAM_PROXY_URL?.trim().replace(/\/+$/, '')
+  const extraRelays = getExtraRelayOrigins()
   const ordered = Array.from(
     new Set([
+      ...extraRelays,
       ...(configured ? [configured] : []),
       CLOUD_ORIGINS.vercel,
       CLOUD_ORIGINS.render,
@@ -103,14 +114,15 @@ export async function fetchPool(
   }
 
   const origins: string[] = []
+  const extraRelays = getExtraRelayOrigins()
   if (kind === 'playback') {
     warmRenderBackend()
     const pair =
       renderWarm && isOriginHealthy(CLOUD_ORIGINS.render) && rrCounter++ % 2 === 1
         ? [CLOUD_ORIGINS.render, CLOUD_ORIGINS.vercel]
         : [CLOUD_ORIGINS.vercel, CLOUD_ORIGINS.render]
-    for (const o of pair) {
-      if (isOriginHealthy(o)) origins.push(o)
+    for (const o of [...extraRelays, ...pair]) {
+      if (isOriginHealthy(o) && !origins.includes(o)) origins.push(o)
     }
   } else if (isOriginHealthy(CLOUD_ORIGINS.vercel)) {
     origins.push(CLOUD_ORIGINS.vercel)

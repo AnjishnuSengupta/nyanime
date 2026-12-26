@@ -27,8 +27,16 @@ interface ProviderModule {
 
 // Lightweight JSON/XOR/AES APIs execute first to stay well below Cloudflare Worker CPU limits;
 // multi-step HTML scrapers run only if fast providers yield nothing.
-const FAST_TIER1_PROVIDERS: ProviderModule[] = [zokoanime, justanime, megaplay, anikoto, shiro, shonen]
-const HTML_TIER1_PROVIDERS: ProviderModule[] = [hianime, kickassanime, animeheaven]
+const FAST_TIER1_PROVIDERS: ProviderModule[] = [
+  zokoanime,
+  anikoto,
+  kickassanime,
+  shiro,
+  megaplay,
+  justanime,
+  shonen,
+]
+const HTML_TIER1_PROVIDERS: ProviderModule[] = [hianime, animeheaven]
 const TIER2_PROVIDERS: ProviderModule[] = [vidsrc]
 
 const metadataCache = new Map<string, { data: CanonicalMetadata; ts: number }>()
@@ -220,6 +228,12 @@ function getProviderScore(source: ProviderStreamSource): number {
     case 'anikoto':
       score += 19
       break
+    case 'anikoto-bcdn':
+      score += 19
+      break
+    case 'vidtube':
+      score += 19
+      break
     case 'megaplay':
       score += 18
       break
@@ -233,7 +247,7 @@ function getProviderScore(source: ProviderStreamSource): number {
       score += 16
       break
     case 'kickassanime':
-      score += 15
+      score += 18
       break
     case 'shonen':
       score += 14
@@ -316,8 +330,16 @@ export async function resolveAllProviders(context: ProviderContext): Promise<Pro
   const deduped: ProviderStreamSource[] = []
   sources.sort((a, b) => (b.score || 0) - (a.score || 0) || (a.latency || 9999) - (b.latency || 9999))
   for (const s of sources) {
-    if (s.url && !seenUrls.has(s.url)) {
-      seenUrls.add(s.url)
+    if (!s.url) continue
+    let key = s.url
+    try {
+      const parsed = new URL(s.url)
+      key = `${parsed.origin}${parsed.pathname}`
+    } catch {
+      // Keep raw url
+    }
+    if (!seenUrls.has(key)) {
+      seenUrls.add(key)
       deduped.push(s)
     }
   }

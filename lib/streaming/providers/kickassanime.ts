@@ -5,7 +5,7 @@ import type { ProviderStreamSource, RawSubtitleTrack } from './zokoanime'
 export const name = 'kickassanime'
 export const tier = 1
 
-const KAA_BASE = 'https://kaa.lt'
+const KAA_BASE = 'https://kaa.al'
 
 interface KaaSearchItem {
   slug?: string

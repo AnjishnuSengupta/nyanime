@@ -479,7 +479,7 @@ const failOpenHtml = `<!DOCTYPE html>
           }
           if (activeHls) { activeHls.destroy(); activeHls = null; }
           if (src.type === 'embed') {
-            stage.innerHTML = '<iframe src="' + esc(src.url) + '" allowfullscreen></iframe>';
+            stage.innerHTML = '<iframe src="' + esc(src.url) + '" sandbox="allow-scripts allow-same-origin allow-forms allow-presentation" allowfullscreen></iframe>';
             return;
           }
           var tracksHtml = '';

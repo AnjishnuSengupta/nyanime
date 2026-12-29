@@ -11,6 +11,7 @@ import { FirebaseSync } from '@/components/shell/firebase-sync'
 import { EpisodeReleaseNotifier } from '@/components/shell/episode-release-notifier'
 import { NetworkStatus } from '@/components/shell/network-status'
 import { ShieldNoticeModal } from '@/components/shell/shield-notice'
+import { JsonLd } from '@/components/seo/json-ld'
 import './globals.css'
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://www.nyanime.qd.je').replace(/\/+$/, '')
@@ -26,21 +27,45 @@ const zenKaku = Zen_Kaku_Gothic_New({
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
-  title: { default: 'NyAnime: anime on the light table', template: '%s · NyAnime' },
-  description: 'Ad-free anime streaming with a light-table design. Trending, airing schedules and every episode in one place.',
+  applicationName: 'NyAnime',
+  creator: 'Anjishnu Sengupta',
+  category: 'entertainment',
+  alternates: { canonical: '/' },
+  keywords: [
+    'NyAnime',
+    'watch anime free',
+    'ad-free anime streaming',
+    'anime airing schedule',
+    'anime watch party',
+    'sub and dub anime',
+    'ny-cli',
+  ],
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      'max-image-preview': 'large',
+      'max-snippet': -1,
+      'max-video-preview': -1,
+    },
+  },
+  title: { default: 'NyAnime — Ad-Free Anime Streaming & Airing Schedule', template: '%s · NyAnime' },
+  description: 'Watch anime ad-free in HD with Sub/Dub switching, live weekly airing schedules, Watch Party screening rooms, and cross-device sync.',
   manifest: '/manifest.webmanifest',
   openGraph: {
     type: 'website',
     url: SITE_URL,
     siteName: 'NyAnime',
-    title: 'NyAnime: anime on the light table',
-    description: 'Ad-free anime streaming with a light-table design. Trending, airing schedules and every episode in one place.',
+    title: 'NyAnime — Ad-Free Anime Streaming & Airing Schedule',
+    description: 'Watch anime ad-free in HD with Sub/Dub switching, live weekly airing schedules, Watch Party screening rooms, and cross-device sync.',
     images: [{ url: '/og-image.png', width: 1200, height: 630, alt: 'NyAnime' }],
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'NyAnime: anime on the light table',
-    description: 'Ad-free anime streaming with a light-table design.',
+    title: 'NyAnime — Ad-Free Anime Streaming & Airing Schedule',
+    description: 'Watch anime ad-free in HD with Sub/Dub switching, live weekly airing schedules, and Watch Party rooms.',
     images: ['/og-image.png'],
   },
   icons: {
@@ -69,6 +94,32 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
     <html lang="en" className={`${archivo.variable} ${zenKaku.variable} bg-background`} suppressHydrationWarning>
       <head>
         <meta name="darkreader-lock" />
+        <JsonLd
+          id="ld-website"
+          data={{
+            '@context': 'https://schema.org',
+            '@graph': [
+              {
+                '@type': 'WebSite',
+                name: 'NyAnime',
+                url: SITE_URL,
+                description: 'Ad-free anime streaming, weekly airing schedules, and Watch Party rooms.',
+                potentialAction: {
+                  '@type': 'SearchAction',
+                  target: `${SITE_URL}/browse?q={search_term_string}`,
+                  'query-input': 'required name=search_term_string',
+                },
+              },
+              {
+                '@type': 'Organization',
+                name: 'NyAnime',
+                url: SITE_URL,
+                logo: `${SITE_URL}/icon-512.png`,
+                sameAs: ['https://github.com/AnjishnuSengupta/nyanime'],
+              },
+            ],
+          }}
+        />
       </head>
       <body className="min-h-dvh antialiased" suppressHydrationWarning>
         <a

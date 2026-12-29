@@ -36,6 +36,9 @@ import { CLOUD_ORIGINS, fetchPool, getStreamProxyOrigins, markOriginUnhealthy } 
 import type { PartyPlayerBridge } from '@/lib/party/bridge'
 import {
   fetchPlaybackSources,
+  prefetchPlaybackSources,
+  reportStreamHostFailed,
+  reportWorkingProvider,
   toProxiedStreamUrl,
   type ClientStreamSource,
 } from '@/lib/streaming/client'
@@ -429,6 +432,23 @@ export function PlayerShell({
       resumeTimeRef.current = liveTime
       restoredProgressRef.current = false
     }
+    hlsActiveRef.current = false
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = null
+    }
+    if (bufferingTimerRef.current) {
+      clearTimeout(bufferingTimerRef.current)
+      bufferingTimerRef.current = null
+    }
+    if (hlsRef.current) {
+      try {
+        hlsRef.current.destroy()
+      } catch {
+        // Ignore teardown errors on rapid switching
+      }
+      hlsRef.current = null
+    }
     setProxyAttempt(0)
     setSourceIndex(nextIdx)
   }, [])
@@ -601,6 +621,19 @@ export function PlayerShell({
         let stallRecoveryCount = 0
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          reportWorkingProvider(currentSource.provider)
+          if (nextHref) {
+            prefetchPlaybackSources({
+              anilistId: animeId,
+              malId,
+              titleEn: titleEn || title,
+              titleRo: titleRo || title,
+              episode: episode + 1,
+              totalEpisodes,
+              audio,
+              isMovie,
+            })
+          }
           const levels = hls.levels
             .map((lvl, idx) => ({
               label: lvl.height ? `${lvl.height}p` : `Level ${idx + 1}`,
@@ -633,6 +666,9 @@ export function PlayerShell({
               const statusCode = data.response?.code
               const isQuotaOrOriginDown =
                 statusCode === 403 || statusCode === 429 || (typeof statusCode === 'number' && statusCode >= 500)
+              if (isQuotaOrOriginDown) {
+                reportStreamHostFailed(rawStreamUrl, statusCode)
+              }
               consecutiveFragErrors += isQuotaOrOriginDown ? 3 : 1
               if (consecutiveFragErrors >= 5) {
                 hls.destroy()
@@ -676,6 +712,9 @@ export function PlayerShell({
             const statusCode = data.response?.code
             const fastFailover =
               statusCode === 403 || statusCode === 429 || (typeof statusCode === 'number' && statusCode >= 500)
+            if (fastFailover) {
+              reportStreamHostFailed(rawStreamUrl, statusCode)
+            }
             if (!fastFailover && fatalRecoveryAttempts <= 1) {
               retryTimerRef.current = setTimeout(() => {
                 retryTimerRef.current = null
@@ -1568,7 +1607,7 @@ export function PlayerShell({
               <div className="flex flex-col">
                 <span className="text-sm font-medium text-paper">{`Next EP in ${nextCountdown}s`}</span>
                 <div className="flex gap-2 pt-1">
-                  <Link href={nextHref} className="text-sm font-medium text-blueline hover:underline">
+                  <Link href={nextHref} prefetch={false} className="text-sm font-medium text-blueline hover:underline">
                     Play now
                   </Link>
                   <button type="button" onClick={() => setNextCancelled(true)} className="text-sm text-graphite hover:text-paper">
@@ -1992,7 +2031,7 @@ export function PlayerShell({
       {/* Title + Prev/Next strip */}
       <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
         <div className="flex min-w-0 flex-col gap-1">
-          <Link href={`/anime/${animeId}`} className="w-fit text-sm text-graphite hover:text-paper">
+          <Link href={`/anime/${animeId}`} prefetch={false} className="w-fit text-sm text-graphite hover:text-paper">
             {title}
           </Link>
           <h1 className="font-display text-2xl font-bold text-balance md:text-3xl">
@@ -2146,7 +2185,7 @@ function EpisodeLink({
       </span>
     )
   return (
-    <Link href={href} aria-label={`${label} episode`} className={cls}>
+    <Link href={href} prefetch={false} aria-label={`${label} episode`} className={cls}>
       {children}
     </Link>
   )

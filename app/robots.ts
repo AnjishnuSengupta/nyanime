@@ -9,8 +9,21 @@ export default function robots(): MetadataRoute.Robots {
     rules: [
       {
         userAgent: '*',
-        allow: '/',
-        disallow: ['/api/', '/stream', '/aniwatch', '/cli-login', '/profile', '/settings', '/forgot-password', '/reset-password'],
+        allow: ['/', '/anime/', '/watch/', '/browse', '/schedule', '/party', '/faq'],
+        disallow: [
+          '/api/',
+          '/stream',
+          '/aniwatch',
+          '/party-api/',
+          '/cli-login',
+          '/profile',
+          '/settings',
+          '/library',
+          '/notifications',
+          '/forgot-password',
+          '/reset-password',
+          '/verify-email',
+        ],
       },
     ],
     sitemap: `${SITE_URL}/sitemap.xml`,

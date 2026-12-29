@@ -209,7 +209,7 @@ export async function GET(
       {
         headers:
           orderedSources.length > 0
-            ? { 'Cache-Control': 'public, s-maxage=90, stale-while-revalidate=180' }
+            ? { 'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600' }
             : { 'Cache-Control': 'no-store' },
       }
     )

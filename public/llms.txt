@@ -1,0 +1,21 @@
+# NyAnime
+
+> Ad-free anime streaming, weekly airing schedules, and frame-synced Watch Party rooms styled like an animator's light table.
+
+NyAnime (`https://www.nyanime.qd.je`) is an open-source, ad-free anime discovery and streaming web app with a companion terminal client (`ny-cli`). Metadata and airing schedules are sourced live across AniList, Kitsu, Shikimori, Ani.zip, and TVMaze with automatic failover.
+
+## Key Pages
+- [Home](https://www.nyanime.qd.je/): Spotlight trending anime, Continue Watching rail, weekly airing exposure sheet, and genre discovery.
+- [Browse Anime](https://www.nyanime.qd.je/browse): Filter anime by genre, season, release year, format, status, score, and sort order.
+- [Trending](https://www.nyanime.qd.je/browse?sort=trending): Currently trending anime series and movies.
+- [Airing Schedule](https://www.nyanime.qd.je/schedule): Weekly episode airing calendar adjusted to the visitor's local time zone.
+- [Watch Party](https://www.nyanime.qd.je/party): Synchronized Watch Together screening rooms with live reactions and chat.
+- [FAQ](https://www.nyanime.qd.je/faq): Answers on metadata sources, light-table design, themes, library storage, and account sync.
+
+## Features
+- Ad-free HLS playback with multiple failover servers, automatic Sub/Dub switching, intro/outro skip, dual subtitles, and keyboard shortcuts.
+- Cross-device watch history and library sync between the web app and `ny-cli` (via Firebase).
+- Works across desktop, tablet, and mobile as an installable Progressive Web App (PWA) with dark and light-table themes.
+
+## Open Source
+- GitHub: https://github.com/AnjishnuSengupta/nyanime

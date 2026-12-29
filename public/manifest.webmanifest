@@ -1,9 +1,12 @@
 {
   "name": "NyAnime",
   "short_name": "NyAnime",
-  "description": "Ad-free anime streaming laid out on the light table.",
+  "description": "Ad-free anime streaming, weekly airing schedules, and Watch Party rooms laid out on the light table.",
+  "lang": "en",
+  "scope": "/",
   "start_url": "/",
   "display": "standalone",
+  "categories": ["entertainment"],
   "background_color": "#0D1014",
   "theme_color": "#0D1014",
   "icons": [

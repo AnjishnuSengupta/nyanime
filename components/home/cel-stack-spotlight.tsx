@@ -496,6 +496,7 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
                           <div className="mt-1 flex gap-3">
                             <Link
                               href={`/watch/${item.id}/${watchEp}`}
+                              prefetch={false}
                               className="press flex h-12 flex-1 items-center justify-center gap-2 rounded-md bg-blueline px-6 font-medium text-[var(--on-blueline)] transition-colors hover:bg-blueline/90 lg:flex-none"
                             >
                               <Play className="size-4 fill-current" aria-hidden />
@@ -503,6 +504,7 @@ export function CelStackSpotlight({ items }: { items: Media[] }) {
                             </Link>
                             <Link
                               href={`/anime/${item.id}`}
+                              prefetch={false}
                               className="press flex h-12 flex-1 items-center justify-center gap-2 rounded-md border border-[#ECE8DF]/35 bg-[#0D1014]/55 px-6 font-medium text-[#ECE8DF] transition-colors hover:border-[#ECE8DF]/70 lg:flex-none"
                             >
                               <Info className="size-4" aria-hidden />

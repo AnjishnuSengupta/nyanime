@@ -19,6 +19,45 @@ if (fs.existsSync(publicDir)) {
   fs.cpSync(publicDir, outDir, { recursive: true })
 }
 
+// 2b. Enrich static sitemap.xml with top trending/popular anime pages (graceful fallback if offline)
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://www.nyanime.qd.je').replace(/\/+$/, '')
+async function enrichSitemap() {
+  const sitemapPath = path.join(outDir, 'sitemap.xml')
+  if (!fs.existsSync(sitemapPath)) return
+  try {
+    const res = await fetch('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        query: `query {
+          trending: Page(perPage: 30) { media(type: ANIME, sort: TRENDING_DESC, isAdult: false) { id } }
+          popular: Page(perPage: 30) { media(type: ANIME, sort: POPULARITY_DESC, isAdult: false) { id } }
+        }`,
+      }),
+      signal: AbortSignal.timeout(6000),
+    })
+    if (!res.ok) return
+    const json = await res.json()
+    const ids = new Set()
+    for (const m of [...(json?.data?.trending?.media || []), ...(json?.data?.popular?.media || [])]) {
+      if (m?.id) ids.add(Number(m.id))
+    }
+    if (!ids.size) return
+    const lastmod = new Date().toISOString().split('T')[0]
+    const extraEntries = [...ids]
+      .map((id) => `<url><loc>${SITE_URL}/anime/${id}</loc><lastmod>${lastmod}</lastmod></url>`)
+      .join('\n')
+    const current = fs.readFileSync(sitemapPath, 'utf8')
+    if (current.includes('</urlset>')) {
+      fs.writeFileSync(sitemapPath, current.replace('</urlset>', `${extraEntries}\n</urlset>`), 'utf8')
+      console.log(`Enriched sitemap.xml with ${ids.size} trending/popular anime URLs`)
+    }
+  } catch {
+    console.log('Sitemap AniList enrichment skipped (using base static sitemap.xml)')
+  }
+}
+await enrichSitemap()
+
 // 3. Native Cloudflare Pages edge rewrites (0 Worker invocations!) for dynamic frontend routes.
 // Extensionless targets prevent Cloudflare pretty-URL 308 redirects, and named params ensure
 // /watch/:id/:ep matches before /watch/:id.

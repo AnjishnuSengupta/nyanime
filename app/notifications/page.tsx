@@ -83,12 +83,12 @@ export default function NotificationsPage() {
                   key={item.id}
                   className={cn('flex flex-wrap items-center gap-4 p-4', (seen || muted) && 'opacity-65')}
                 >
-                  <Link href={`/anime/${item.id}`} className="relative aspect-[2/3] w-14 shrink-0 overflow-hidden rounded bg-ink-0">
+                  <Link href={`/anime/${item.id}`} prefetch={false} className="relative aspect-[2/3] w-14 shrink-0 overflow-hidden rounded bg-ink-0">
                     {item.cover ? <Image src={item.cover} alt={item.title} fill sizes="56px" className="object-cover" /> : null}
                   </Link>
 
                   <div className="min-w-0 flex-1">
-                    <Link href={`/anime/${item.id}`} className="line-clamp-1 font-medium text-paper hover:text-blueline">
+                    <Link href={`/anime/${item.id}`} prefetch={false} className="line-clamp-1 font-medium text-paper hover:text-blueline">
                       {item.title}
                     </Link>
                     <p className="text-sm text-graphite tabular">

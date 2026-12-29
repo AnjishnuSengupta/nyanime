@@ -143,6 +143,7 @@ export function PosterCard({
             <div className="mt-0.5 flex gap-1.5">
               <Link
                 href={`/watch/${media.id}/1`}
+                prefetch={false}
                 className="press inline-flex h-8 flex-1 items-center justify-center gap-1 rounded bg-blueline px-2 text-sm font-medium text-[var(--on-blueline)]"
               >
                 <Play className="size-3.5 fill-current" aria-hidden />
@@ -213,6 +214,7 @@ export function PosterCard({
               </div>
               <Link
                 href={`/watch/${media.id}/1`}
+                prefetch={false}
                 onClick={() => setSheet(false)}
                 className="press flex h-12 items-center justify-center gap-2 rounded-md bg-blueline font-medium text-[var(--on-blueline)]"
               >
@@ -233,6 +235,7 @@ export function PosterCard({
               </button>
               <Link
                 href={`/anime/${media.id}`}
+                prefetch={false}
                 onClick={() => setSheet(false)}
                 className="press flex h-12 items-center justify-center rounded-md border border-rule text-graphite"
               >

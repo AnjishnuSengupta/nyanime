@@ -3,7 +3,8 @@
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import { buildEpisodesClient, getAnimeClient } from '@/lib/anilist-client'
-import { cleanDescription, displayTitle, toClientMedia } from '@/lib/format'
+import { cleanDescription, displayTitle, shortDescription, toClientMedia } from '@/lib/format'
+import { updateClientMeta, upsertClientJsonLd } from '@/components/seo/json-ld'
 import type { MediaDetail } from '@/lib/types'
 import { DetailHero } from '@/components/detail/detail-hero'
 import { SectionTabs } from '@/components/detail/section-tabs'
@@ -38,7 +39,40 @@ export function AnimeClient({ initialId }: { initialId?: number }) {
         if (!active) return
         setMedia(res)
         if (res) {
-          document.title = `${displayTitle(res.title)} · NyAnime`
+          const title = displayTitle(res.title)
+          const desc = shortDescription(res.description)
+          const canonicalUrl = `${window.location.origin}/anime/${res.id}`
+          const img = res.bannerImage ?? res.coverImage.extraLarge ?? res.coverImage.large
+          updateClientMeta({
+            title: `${title} · NyAnime`,
+            description: desc || `Watch ${title} ad-free in HD on NyAnime.`,
+            canonicalUrl,
+            image: img,
+          })
+          upsertClientJsonLd('ld-anime', {
+            '@context': 'https://schema.org',
+            '@graph': [
+              {
+                '@type': res.format === 'MOVIE' ? 'Movie' : 'TVSeries',
+                name: title,
+                ...(res.title.native ? { alternateName: res.title.native } : {}),
+                url: canonicalUrl,
+                ...(desc ? { description: desc.slice(0, 300) } : {}),
+                ...(img ? { image: img } : {}),
+                ...(res.genres.length ? { genre: res.genres } : {}),
+                ...(res.episodes && res.episodes > 0 ? { numberOfEpisodes: res.episodes } : {}),
+                ...(res.seasonYear ? { datePublished: String(res.seasonYear) } : {}),
+              },
+              {
+                '@type': 'BreadcrumbList',
+                itemListElement: [
+                  { '@type': 'ListItem', position: 1, name: 'Home', item: `${window.location.origin}/` },
+                  { '@type': 'ListItem', position: 2, name: 'Browse', item: `${window.location.origin}/browse` },
+                  { '@type': 'ListItem', position: 3, name: title, item: canonicalUrl },
+                ],
+              },
+            ],
+          })
         }
       })
       .catch(() => {

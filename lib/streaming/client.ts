@@ -170,6 +170,110 @@ interface RawBackendPlaybackResponse {
 }
 
 const RELAY_BACKEND_BASE = CLOUD_ORIGINS.render
+const PLAYBACK_CACHE_PREFIX = 'nyanime.pb.v1:'
+const PLAYBACK_CACHE_TTL_MS = 5 * 60 * 1000
+const STREAM_HOST_COOLDOWN_MS = 10 * 60 * 1000
+const WORKING_PROVIDER_KEY = 'nyanime.fastProvider'
+
+const failedStreamHosts = new Map<string, number>()
+const playbackMemCache = new Map<string, { sources: ClientStreamSource[]; ts: number }>()
+const playbackInFlight = new Map<string, Promise<ClientStreamSource[]>>()
+
+function getHostKey(url: string): string {
+  try {
+    return new URL(url).host.toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
+export function reportStreamHostFailed(rawUrl: string, statusCode?: number): void {
+  if (statusCode && statusCode !== 403 && statusCode !== 429 && statusCode < 500) return
+  const host = getHostKey(rawUrl)
+  if (!host) return
+  failedStreamHosts.set(host, Date.now() + STREAM_HOST_COOLDOWN_MS)
+}
+
+export function isStreamHostCoolingDown(rawUrl: string): boolean {
+  const host = getHostKey(rawUrl)
+  if (!host) return false
+  const until = failedStreamHosts.get(host)
+  return Boolean(until && Date.now() < until)
+}
+
+export function reportWorkingProvider(provider?: string): void {
+  if (!provider || typeof window === 'undefined') return
+  try {
+    window.sessionStorage.setItem(WORKING_PROVIDER_KEY, provider)
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function getWorkingProvider(): string {
+  if (typeof window === 'undefined') return ''
+  try {
+    return window.sessionStorage.getItem(WORKING_PROVIDER_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+function sortSourcesForFastStart(sources: ClientStreamSource[]): ClientStreamSource[] {
+  if (sources.length <= 1) return sources
+  const preferred = getWorkingProvider()
+  const nonTorrent = sources.filter((s) => s.type !== 'torrent')
+  const torrents = sources.filter((s) => s.type === 'torrent')
+
+  const ranked = nonTorrent.map((src, idx) => {
+    const cooled = isStreamHostCoolingDown(src.directUrl || src.url)
+    const isPref = preferred && src.provider === preferred
+    const weight = (cooled ? 200 : 0) + (isPref ? -50 : 0) + idx
+    return { src, weight }
+  })
+  ranked.sort((a, b) => a.weight - b.weight)
+
+  let serverNum = 1
+  const ordered = ranked.map(({ src }) => ({
+    ...src,
+    label: `Server ${serverNum++}`,
+  }))
+  return [...ordered, ...torrents]
+}
+
+function readPlaybackCache(key: string): ClientStreamSource[] | null {
+  const mem = playbackMemCache.get(key)
+  if (mem && Date.now() - mem.ts < PLAYBACK_CACHE_TTL_MS) return mem.sources
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.sessionStorage.getItem(PLAYBACK_CACHE_PREFIX + key)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { sources?: ClientStreamSource[]; ts?: number }
+    if (Array.isArray(parsed.sources) && parsed.ts && Date.now() - parsed.ts < PLAYBACK_CACHE_TTL_MS) {
+      playbackMemCache.set(key, { sources: parsed.sources, ts: parsed.ts })
+      return parsed.sources
+    }
+  } catch {
+    // Ignore parse/storage errors
+  }
+  return null
+}
+
+function writePlaybackCache(key: string, sources: ClientStreamSource[]): void {
+  if (!sources.length) return
+  const entry = { sources, ts: Date.now() }
+  playbackMemCache.set(key, entry)
+  if (playbackMemCache.size > 40) {
+    const oldest = playbackMemCache.keys().next().value
+    if (oldest !== undefined) playbackMemCache.delete(oldest)
+  }
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.setItem(PLAYBACK_CACHE_PREFIX + key, JSON.stringify(entry))
+  } catch {
+    // Storage full
+  }
+}
 
 export function warmRelayBackend(): void {
   warmRenderPool()
@@ -201,6 +305,17 @@ export async function fetchPlaybackSources(
   params: FetchPlaybackParams
 ): Promise<ClientStreamSource[]> {
   warmRelayBackend()
+  const cacheKey = `${params.anilistId}:${params.episode}:${params.audio}:${params.isMovie ? '1' : '0'}`
+  const cached = readPlaybackCache(cacheKey)
+  if (cached && cached.length > 0) {
+    return sortSourcesForFastStart(cached)
+  }
+
+  const existing = playbackInFlight.get(cacheKey)
+  if (existing && !params.signal.aborted) {
+    return existing.then((res) => sortSourcesForFastStart(res))
+  }
+
   const qs = new URLSearchParams({
     episode: String(params.episode),
     audio: params.audio,
@@ -212,75 +327,96 @@ export async function fetchPlaybackSources(
   if (params.totalEpisodes) qs.set('totalEpisodes', String(params.totalEpisodes))
 
   const playbackPath = `/api/anime/${params.anilistId}/playback?${qs.toString()}`
-  let data: RawBackendPlaybackResponse | null = null
-  let lastErr: unknown = null
-  let sourceOrigin = ''
+  const loadPromise = (async () => {
+    let data: RawBackendPlaybackResponse | null = null
+    let lastErr: unknown = null
+    let sourceOrigin = ''
 
-  try {
-    const res = await fetchPool(playbackPath, {
-      kind: 'playback',
-      signal: params.signal,
-    })
-    if (!res.ok) {
-      lastErr = new Error(`Playback HTTP ${res.status}`)
-    } else {
-      data = (await res.json()) as RawBackendPlaybackResponse
-      if (res.url) {
-        try {
-          sourceOrigin = new URL(res.url).origin
-        } catch {
-          sourceOrigin = getApiBase()
+    try {
+      const res = await fetchPool(playbackPath, {
+        kind: 'playback',
+        signal: params.signal,
+      })
+      if (!res.ok) {
+        lastErr = new Error(`Playback HTTP ${res.status}`)
+      } else {
+        data = (await res.json()) as RawBackendPlaybackResponse
+        if (res.url) {
+          try {
+            sourceOrigin = new URL(res.url).origin
+          } catch {
+            sourceOrigin = getApiBase()
+          }
         }
       }
-    }
-  } catch (err) {
-    if ((err as { name?: string })?.name === 'AbortError') throw err
-    lastErr = err
-    markOriginUnhealthy(getApiBase())
-  }
-
-  const fromRelay = sourceOrigin === RELAY_BACKEND_BASE
-  const base = sourceOrigin || getApiBase()
-
-  if (!data) {
-    reportContentBlocked('playback')
-    throw (lastErr instanceof Error ? lastErr : new Error('Playback request failed'))
-  }
-
-  const rawSources = Array.isArray(data.sources) ? data.sources : []
-  const rootTracks = normaliseSubtitleTracks(data.tracks ?? [])
-
-  const mapped: ClientStreamSource[] = []
-  let serverNumber = 1
-  for (let i = 0; i < rawSources.length; i++) {
-    const s = rawSources[i]
-    if (!s?.url || String(s.url).includes('megaplay.buzz/stream/mal/')) continue
-    const isTorrent = s.type === 'torrent' || s.quality === 'torrent' || s.providerName === 'torrent'
-    const srcTracks = normaliseSubtitleTracks([...(s.tracks || []), ...(s.subtitleTracks || [])])
-    const mergedTracks = [...srcTracks]
-    for (const rt of rootTracks) {
-      if (!mergedTracks.some((m) => m.url === rt.url)) mergedTracks.push(rt)
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') throw err
+      lastErr = err
+      markOriginUnhealthy(getApiBase())
     }
 
-    const unwrapped = fromRelay ? unwrapRelayStreamUrl(s.url, s.headers) : { url: s.url, headers: s.headers || {} }
-    const absUrl = unwrapped.url.startsWith('/') ? `${base}${unwrapped.url}` : unwrapped.url
-    const absEmbed = s.embedUrl?.startsWith('/') ? `${base}${s.embedUrl}` : s.embedUrl
+    const fromRelay = sourceOrigin === RELAY_BACKEND_BASE
+    const base = sourceOrigin || getApiBase()
 
-    mapped.push({
-      id: `${isTorrent ? 'torrent' : s.providerName || s.provider || 'srv'}-${i}-${params.episode}-${params.audio}`,
-      label: isTorrent ? 'torrent' : `Server ${serverNumber++}`,
-      url: absUrl,
-      directUrl: absUrl,
-      embedUrl: absEmbed,
-      type: isTorrent ? 'torrent' : s.type || (s.isM3U8 ? 'hls' : 'mp4'),
-      isM3U8: !isTorrent && Boolean(s.isM3U8 || s.type === 'hls'),
-      headers: unwrapped.headers,
-      tracks: s.type === 'embed' ? [] : mergedTracks,
-      intro: s.intro ?? null,
-      outro: s.outro ?? null,
-      provider: isTorrent ? 'torrent' : s.providerName || s.provider,
-    })
-  }
+    if (!data) {
+      reportContentBlocked('playback')
+      throw (lastErr instanceof Error ? lastErr : new Error('Playback request failed'))
+    }
 
-  return mapped
+    const rawSources = Array.isArray(data.sources) ? data.sources : []
+    const rootTracks = normaliseSubtitleTracks(data.tracks ?? [])
+
+    const mapped: ClientStreamSource[] = []
+    let serverNumber = 1
+    for (let i = 0; i < rawSources.length; i++) {
+      const s = rawSources[i]
+      if (!s?.url || String(s.url).includes('megaplay.buzz/stream/mal/')) continue
+      const isTorrent = s.type === 'torrent' || s.quality === 'torrent' || s.providerName === 'torrent'
+      const srcTracks = normaliseSubtitleTracks([...(s.tracks || []), ...(s.subtitleTracks || [])])
+      const mergedTracks = [...srcTracks]
+      for (const rt of rootTracks) {
+        if (!mergedTracks.some((m) => m.url === rt.url)) mergedTracks.push(rt)
+      }
+
+      const unwrapped = fromRelay ? unwrapRelayStreamUrl(s.url, s.headers) : { url: s.url, headers: s.headers || {} }
+      const absUrl = unwrapped.url.startsWith('/') ? `${base}${unwrapped.url}` : unwrapped.url
+      const absEmbed = s.embedUrl?.startsWith('/') ? `${base}${s.embedUrl}` : s.embedUrl
+
+      mapped.push({
+        id: `${isTorrent ? 'torrent' : s.providerName || s.provider || 'srv'}-${i}-${params.episode}-${params.audio}`,
+        label: isTorrent ? 'torrent' : `Server ${serverNumber++}`,
+        url: absUrl,
+        directUrl: absUrl,
+        embedUrl: absEmbed,
+        type: isTorrent ? 'torrent' : s.type || (s.isM3U8 ? 'hls' : 'mp4'),
+        isM3U8: !isTorrent && Boolean(s.isM3U8 || s.type === 'hls'),
+        headers: unwrapped.headers,
+        tracks: s.type === 'embed' ? [] : mergedTracks,
+        intro: s.intro ?? null,
+        outro: s.outro ?? null,
+        provider: isTorrent ? 'torrent' : s.providerName || s.provider,
+      })
+    }
+
+    if (mapped.length > 0) writePlaybackCache(cacheKey, mapped)
+    return mapped
+  })().finally(() => {
+    playbackInFlight.delete(cacheKey)
+  })
+
+  playbackInFlight.set(cacheKey, loadPromise)
+  return loadPromise.then((res) => sortSourcesForFastStart(res))
+}
+
+/**
+ * Silent low-priority prefetch for the next episode so auto-next / manual next starts instantly.
+ */
+export function prefetchPlaybackSources(params: Omit<FetchPlaybackParams, 'signal'>): void {
+  if (typeof window === 'undefined') return
+  const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
+  if (conn?.saveData) return
+  const cacheKey = `${params.anilistId}:${params.episode}:${params.audio}:${params.isMovie ? '1' : '0'}`
+  if (readPlaybackCache(cacheKey) || playbackInFlight.has(cacheKey)) return
+  const controller = new AbortController()
+  void fetchPlaybackSources({ ...params, signal: controller.signal }).catch(() => {})
 }

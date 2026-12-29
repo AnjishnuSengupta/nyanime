@@ -208,7 +208,7 @@ export default function LibraryPage() {
                 const thumb = prog?.thumbnail ?? item.banner ?? item.cover
                 return (
                   <li key={item.id} className="flex flex-col gap-3 rounded-lg border border-rule bg-ink-1 p-3">
-                    <Link href={`/watch/${item.id}/${Math.max(1, ep)}`} className="press group relative aspect-video overflow-hidden rounded-md bg-ink-0">
+                    <Link href={`/watch/${item.id}/${Math.max(1, ep)}`} prefetch={false} className="press group relative aspect-video overflow-hidden rounded-md bg-ink-0">
                       {thumb ? <Image src={thumb} alt={item.title} fill sizes="(min-width: 1024px) 33vw, 100vw" className="object-cover" /> : null}
                       {item.rewatched ? (
                         <span className="absolute left-2 top-2 flex items-center gap-1 rounded bg-blueline px-2 py-0.5 font-condensed text-xs uppercase text-[var(--on-blueline)]">
@@ -225,7 +225,7 @@ export default function LibraryPage() {
                     </Link>
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
-                        <Link href={`/anime/${item.id}`} className="line-clamp-1 font-medium text-paper hover:text-blueline">
+                        <Link href={`/anime/${item.id}`} prefetch={false} className="line-clamp-1 font-medium text-paper hover:text-blueline">
                           {item.title}
                         </Link>
                         <p className="text-sm text-graphite tabular">
@@ -298,11 +298,11 @@ export default function LibraryPage() {
                     <span className="w-6 font-display text-lg font-bold text-blueline tabular">
                       {String(idx + 1).padStart(2, '0')}
                     </span>
-                    <Link href={`/anime/${item.id}`} className="relative aspect-[2/3] w-12 shrink-0 overflow-hidden rounded bg-ink-0">
+                    <Link href={`/anime/${item.id}`} prefetch={false} className="relative aspect-[2/3] w-12 shrink-0 overflow-hidden rounded bg-ink-0">
                       {item.cover ? <Image src={item.cover} alt={item.title} fill sizes="48px" className="object-cover" /> : null}
                     </Link>
                     <div className="min-w-0 flex-1">
-                      <Link href={`/anime/${item.id}`} className="line-clamp-1 font-medium text-paper hover:text-blueline">
+                      <Link href={`/anime/${item.id}`} prefetch={false} className="line-clamp-1 font-medium text-paper hover:text-blueline">
                         {item.title}
                       </Link>
                       <p className="text-sm text-graphite tabular">
@@ -366,10 +366,10 @@ export default function LibraryPage() {
                   <ul className="divide-y divide-rule rounded-lg border border-rule bg-ink-1">
                     {list.map((h) => (
                       <li key={h.key} className="flex items-center gap-3 p-3">
-                        <Link href={`/watch/${h.animeId}/${h.episode}`} className="relative aspect-video w-24 shrink-0 overflow-hidden rounded bg-ink-0">
+                        <Link href={`/watch/${h.animeId}/${h.episode}`} prefetch={false} className="relative aspect-video w-24 shrink-0 overflow-hidden rounded bg-ink-0">
                           {h.thumbnail ? <Image src={h.thumbnail} alt="" fill sizes="96px" className="object-cover" /> : null}
                         </Link>
-                        <Link href={`/watch/${h.animeId}/${h.episode}`} className="min-w-0 flex-1">
+                        <Link href={`/watch/${h.animeId}/${h.episode}`} prefetch={false} className="min-w-0 flex-1">
                           <p className="truncate font-medium text-paper hover:text-blueline">{h.title}</p>
                           <p className="text-sm text-graphite tabular">
                             {[
@@ -423,7 +423,7 @@ function SavedGrid({
         const score = scoreLabel(item.averageScore)
         return (
           <li key={item.id} className="flex flex-col gap-2">
-            <Link href={`/anime/${item.id}`} className="group press flex flex-col">
+            <Link href={`/anime/${item.id}`} prefetch={false} className="group press flex flex-col">
               <div
                 className="relative aspect-[2/3] overflow-hidden rounded-md bg-ink-1"
                 style={{ boxShadow: `inset 0 1px 0 ${item.color ?? '#8a94a3'}66` }}

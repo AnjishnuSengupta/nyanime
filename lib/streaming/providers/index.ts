@@ -43,7 +43,7 @@ const metadataCache = new Map<string, { data: CanonicalMetadata; ts: number }>()
 const METADATA_CACHE_TTL = 60 * 60 * 1000
 
 const providerCache = new Map<string, { data: ProviderStreamSource[]; ts: number }>()
-const PROVIDER_CACHE_TTL = 90 * 1000
+const PROVIDER_CACHE_TTL = 5 * 60 * 1000
 
 const torrentCache = new Map<string, { data: ProviderStreamSource[]; ts: number }>()
 const TORRENT_CACHE_TTL = 3 * 60 * 1000
@@ -264,10 +264,17 @@ function getProviderScore(source: ProviderStreamSource): number {
   return score
 }
 
+/**
+ * Soft-race provider tier:
+ * - Resolves as soon as >= 2 direct HLS sources are ready after 1.2s,
+ *   OR >= 1 direct HLS source after 2.6s, OR caps at timeoutMs.
+ * - Remaining in-flight providers continue settling in the background to enrich cache.
+ */
 async function runProviderTier(
   providers: ProviderModule[],
   context: ProviderContext,
-  timeoutMs: number
+  timeoutMs: number,
+  onLateResults?: (sources: ProviderStreamSource[]) => void
 ): Promise<ProviderStreamSource[]> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -275,57 +282,72 @@ async function runProviderTier(
     ? AbortSignal.any([context.signal, controller.signal])
     : controller.signal
 
-  try {
+  const collected: ProviderStreamSource[] = []
+  let resolvedEarly = false
+  let earlyTimer: ReturnType<typeof setTimeout> | null = null
+  const startMs = Date.now()
+
+  const isDirectHls = (s: ProviderStreamSource) => s.type !== 'embed' && s.type !== 'torrent' && (s.type === 'hls' || s.isM3U8)
+
+  return new Promise<ProviderStreamSource[]>((resolve) => {
+    const finish = (isFinal: boolean) => {
+      if (earlyTimer) {
+        clearTimeout(earlyTimer)
+        earlyTimer = null
+      }
+      if (!resolvedEarly) {
+        resolvedEarly = true
+        if (isFinal) clearTimeout(timer)
+        resolve([...collected])
+      } else if (isFinal) {
+        clearTimeout(timer)
+        if (onLateResults && collected.length > 0) {
+          onLateResults([...collected])
+        }
+      }
+    }
+
+    const maybeResolveEarly = () => {
+      if (resolvedEarly) return
+      const directCount = collected.filter(isDirectHls).length
+      const elapsed = Date.now() - startMs
+      if (directCount >= 2 && elapsed >= 1200) {
+        finish(false)
+      } else if (directCount >= 2 && !earlyTimer) {
+        earlyTimer = setTimeout(() => finish(false), Math.max(0, 1200 - elapsed))
+      } else if (directCount >= 1 && elapsed >= 2600) {
+        finish(false)
+      } else if (directCount >= 1 && !earlyTimer) {
+        earlyTimer = setTimeout(() => finish(false), Math.max(0, 2600 - elapsed))
+      }
+    }
+
     const tasks = providers.map(async (p) => {
       const start = Date.now()
       try {
         const sources = await p.resolve({ ...context, signal: effectiveSignal })
         const latency = Date.now() - start
-        return (Array.isArray(sources) ? sources : []).map((src) => ({
+        const mapped = (Array.isArray(sources) ? sources : []).map((src) => ({
           ...src,
           providerName: src.provider || p.name,
           latency,
           score: getProviderScore({ ...src, provider: src.provider || p.name, tier: src.tier ?? p.tier }),
           tracks: Array.isArray(src.subtitleTracks) ? src.subtitleTracks : [],
         }))
+        if (mapped.length > 0) {
+          collected.push(...mapped)
+          maybeResolveEarly()
+        }
       } catch {
-        return [] as ProviderStreamSource[]
+        // Ignore individual provider failure
       }
     })
 
-    const results = await Promise.allSettled(tasks)
-    const collected: ProviderStreamSource[] = []
-    for (const r of results) {
-      if (r.status === 'fulfilled' && r.value.length) {
-        collected.push(...r.value)
-      }
-    }
-    return collected
-  } finally {
-    clearTimeout(timer)
-  }
+    Promise.allSettled(tasks).finally(() => finish(true))
+  })
 }
 
-export async function resolveAllProviders(context: ProviderContext): Promise<ProviderStreamSource[]> {
-  const epNum = parseInt(String(context.episodeNumber || '1'), 10) || 1
-  const audioKind = context.audioKind === 'dub' ? 'dub' : 'sub'
-  const cacheKey = `${context.anilistId || context.malId || context.titles?.romaji}:${epNum}:${audioKind}`
-
-  const cached = providerCache.get(cacheKey)
-  if (cached && Date.now() - cached.ts < PROVIDER_CACHE_TTL) {
-    return cached.data
-  }
-
-  let sources = await runProviderTier(FAST_TIER1_PROVIDERS, context, 7500)
-
-  if (!sources.length) {
-    sources = await runProviderTier(HTML_TIER1_PROVIDERS, context, 6500)
-  }
-
-  if (!sources.length) {
-    sources = await runProviderTier(TIER2_PROVIDERS, context, 5000)
-  }
-
+function dedupeAndSortSources(sources: ProviderStreamSource[]): ProviderStreamSource[] {
   const seenUrls = new Set<string>()
   const deduped: ProviderStreamSource[] = []
   sources.sort((a, b) => (b.score || 0) - (a.score || 0) || (a.latency || 9999) - (b.latency || 9999))
@@ -343,9 +365,41 @@ export async function resolveAllProviders(context: ProviderContext): Promise<Pro
       deduped.push(s)
     }
   }
+  return deduped
+}
 
-  if (deduped.length && (context.titles?.english || context.titles?.romaji || context.titleEn || context.titleRo)) {
-    setBounded(providerCache, cacheKey, { data: deduped, ts: Date.now() }, 150)
+export async function resolveAllProviders(context: ProviderContext): Promise<ProviderStreamSource[]> {
+  const epNum = parseInt(String(context.episodeNumber || '1'), 10) || 1
+  const audioKind = context.audioKind === 'dub' ? 'dub' : 'sub'
+  const cacheKey = `${context.anilistId || context.malId || context.titles?.romaji}:${epNum}:${audioKind}`
+
+  const cached = providerCache.get(cacheKey)
+  if (cached && Date.now() - cached.ts < PROVIDER_CACHE_TTL) {
+    return cached.data
+  }
+
+  const canCache = Boolean(context.titles?.english || context.titles?.romaji || context.titleEn || context.titleRo)
+  const saveLate = (allSources: ProviderStreamSource[]) => {
+    const merged = dedupeAndSortSources(allSources)
+    if (canCache && merged.length > 0) {
+      setBounded(providerCache, cacheKey, { data: merged, ts: Date.now() }, 200)
+    }
+  }
+
+  let sources = await runProviderTier(FAST_TIER1_PROVIDERS, context, 4500, saveLate)
+
+  if (!sources.length) {
+    sources = await runProviderTier(HTML_TIER1_PROVIDERS, context, 4500, saveLate)
+  }
+
+  if (!sources.length) {
+    sources = await runProviderTier(TIER2_PROVIDERS, context, 4000, saveLate)
+  }
+
+  const deduped = dedupeAndSortSources(sources)
+
+  if (deduped.length && canCache) {
+    setBounded(providerCache, cacheKey, { data: deduped, ts: Date.now() }, 200)
   }
 
   return deduped

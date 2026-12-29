@@ -3,7 +3,8 @@
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import { buildEpisodesClient, getAnimeClient } from '@/lib/anilist-client'
-import { displayTitle } from '@/lib/format'
+import { displayTitle, shortDescription } from '@/lib/format'
+import { updateClientMeta, upsertClientJsonLd } from '@/components/seo/json-ld'
 import type { MediaDetail } from '@/lib/types'
 import { PlayerShell } from '@/components/watch/player-shell'
 import { EpisodeSheet } from '@/components/detail/episode-sheet'
@@ -47,7 +48,33 @@ export function WatchClient({
         if (!active) return
         setMedia(res)
         if (res) {
-          document.title = `${displayTitle(res.title)} EP ${resolved.ep} · NyAnime`
+          const title = displayTitle(res.title)
+          const pageTitle = `${title} EP ${resolved.ep} · NyAnime`
+          const canonicalUrl = `${window.location.origin}/watch/${res.id}/${resolved.ep}`
+          const img = res.bannerImage ?? res.coverImage.extraLarge ?? res.coverImage.large
+          const desc = shortDescription(res.description) || `Watch ${title} episode ${resolved.ep} ad-free in HD with Sub and Dub on NyAnime.`
+          updateClientMeta({ title: pageTitle, description: desc, canonicalUrl, image: img })
+          upsertClientJsonLd('ld-watch', {
+            '@context': 'https://schema.org',
+            '@graph': [
+              {
+                '@type': 'VideoObject',
+                name: `${title} Episode ${resolved.ep}`,
+                description: desc.slice(0, 300),
+                ...(img ? { thumbnailUrl: img } : {}),
+                ...(res.seasonYear ? { uploadDate: `${res.seasonYear}-01-01` } : {}),
+                embedUrl: canonicalUrl,
+              },
+              {
+                '@type': 'BreadcrumbList',
+                itemListElement: [
+                  { '@type': 'ListItem', position: 1, name: 'Home', item: `${window.location.origin}/` },
+                  { '@type': 'ListItem', position: 2, name: title, item: `${window.location.origin}/anime/${res.id}` },
+                  { '@type': 'ListItem', position: 3, name: `Episode ${resolved.ep}`, item: canonicalUrl },
+                ],
+              },
+            ],
+          })
         }
       })
       .catch(() => {

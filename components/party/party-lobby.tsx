@@ -228,6 +228,7 @@ export function PartyLobby() {
               <Link
                 key={r.roomId}
                 href={`/party/${r.roomId}`}
+                prefetch={false}
                 className="press group flex gap-4 rounded-xl border border-rule bg-ink-1 p-3.5 transition-colors hover:border-blueline/60"
               >
                 <div className="relative aspect-[2/3] w-20 shrink-0 overflow-hidden rounded-md bg-ink-0">

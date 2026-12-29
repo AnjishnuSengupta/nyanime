@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getAdminFirestore, resolveCliFirebaseUid } from '@/lib/firebase-admin'
-import { historyRecordMatchesTarget, type RawCloudHistoryRecord } from '@/lib/history-sync'
+import {
+  historyRecordMatchesTarget,
+  upsertTombstone,
+  type RawCloudHistoryRecord,
+} from '@/lib/history-sync'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -34,8 +38,9 @@ export async function DELETE(
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
     }
 
-    const currentHistory = Array.isArray(userDoc.data()?.history)
-      ? (userDoc.data()!.history as RawCloudHistoryRecord[])
+    const userData = userDoc.data() || {}
+    const currentHistory = Array.isArray(userData.history)
+      ? (userData.history as RawCloudHistoryRecord[])
       : []
     const target = {
       animeId: anilistMatch ? Number(anilistMatch[1]) : malMatch ? Number(malMatch[1]) : numericTarget,
@@ -44,8 +49,9 @@ export async function DELETE(
       animeSlug: anilistMatch || malMatch ? rawTarget : undefined,
     }
     const filtered = currentHistory.filter((item) => !historyRecordMatchesTarget(item, target))
+    const nextTombstones = upsertTombstone(userData.historyTombstones, target, Date.now())
 
-    await userRef.update({ history: filtered })
+    await userRef.update({ history: filtered, historyTombstones: nextTombstones })
     return NextResponse.json({ success: true })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Internal server error'

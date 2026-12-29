@@ -6,6 +6,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import useSWR from 'swr'
 import { AnimatePresence, motion } from 'motion/react'
 import { Clock, CornerDownLeft, Film, Search, Sparkles, User, X } from 'lucide-react'
+import { quickSearchClient } from '@/lib/anilist-client'
+import { displayTitle, formatLabel } from '@/lib/format'
 import { setPaletteOpen, usePaletteOpen } from '@/lib/palette-store'
 import { useUserState, userActions } from '@/lib/user-store'
 import { lenisRef } from './smooth-scroll'
@@ -28,7 +30,56 @@ type SearchPayload = {
   studios: SearchResult[]
 }
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json() as Promise<SearchPayload>)
+const fetcher = async (q: string): Promise<SearchPayload> => {
+  try {
+    const res = await quickSearchClient(q)
+    const anime: SearchResult[] = res.media.map((m) => ({
+      id: m.id,
+      kind: 'anime',
+      title: displayTitle(m.title),
+      native: m.title.native,
+      cover: m.coverImage.large,
+      color: m.coverImage.color,
+      meta: [formatLabel(m.format), m.seasonYear, m.averageScore ? `★ ${(m.averageScore / 10).toFixed(1)}` : null]
+        .filter(Boolean)
+        .join(' · '),
+      href: `/anime/${m.id}`,
+    }))
+    const characters: SearchResult[] = res.characters.map((c) => {
+      const firstMedia = c.media.nodes[0]
+      return {
+        id: c.id,
+        kind: 'character',
+        title: c.name.full ?? c.name.native ?? 'Unknown',
+        native: c.name.native,
+        cover: c.image.medium,
+        color: null,
+        meta: firstMedia ? displayTitle(firstMedia.title) : 'Character',
+        href: firstMedia ? `/anime/${firstMedia.id}` : `/browse?q=${encodeURIComponent(c.name.full ?? '')}`,
+      }
+    })
+    const studios: SearchResult[] = res.studios.map((s) => {
+      const firstMedia = s.media.nodes[0]
+      return {
+        id: s.id,
+        kind: 'studio',
+        title: s.name,
+        native: null,
+        cover: firstMedia?.coverImage.medium ?? null,
+        color: firstMedia?.coverImage.color ?? null,
+        meta: firstMedia ? displayTitle(firstMedia.title) : 'Studio',
+        href: firstMedia ? `/anime/${firstMedia.id}` : `/browse?q=${encodeURIComponent(s.name)}`,
+      }
+    })
+    if (anime.length || characters.length || studios.length) {
+      return { anime, characters, studios }
+    }
+  } catch {
+    // Fall through to backend search fallback
+  }
+  const r = await fetch(`/api/search?q=${encodeURIComponent(q)}`)
+  return (await r.json()) as SearchPayload
+}
 
 const SUGGESTIONS = ['isekai', 'Ghibli', '2026 fall', 'Frieren', 'Apothecary', 'Mecha']
 
@@ -63,7 +114,7 @@ export function CommandPalette() {
   }, [open])
 
   const { data, isLoading } = useSWR(
-    debounced.length >= 2 ? `/api/search?q=${encodeURIComponent(debounced)}` : null,
+    debounced.length >= 2 ? debounced : null,
     fetcher,
     { keepPreviousData: true },
   )

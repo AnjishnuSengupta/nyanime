@@ -8,6 +8,7 @@ import {
 import {
   buildCanonicalHistoryItem,
   historyRecordMatchesTarget,
+  pruneTombstones,
   type RawCloudHistoryRecord,
 } from '@/lib/history-sync'
 import { checkRateLimit, getClientIp } from '@/lib/rate-limit'
@@ -126,7 +127,11 @@ export async function handleCliSyncWatch(req: NextRequest) {
     }
 
     history = history.slice(0, 100)
-    await userRef.update({ history })
+    const entryMs = newEntry.lastWatched instanceof Date ? newEntry.lastWatched.getTime() : Date.now()
+    const nextTombstones = pruneTombstones(userData.historyTombstones).filter(
+      (t) => !(historyRecordMatchesTarget(t as unknown as RawCloudHistoryRecord, target) && entryMs > t.deletedAt),
+    )
+    await userRef.update({ history, historyTombstones: nextTombstones })
 
     return NextResponse.json({
       success: true,

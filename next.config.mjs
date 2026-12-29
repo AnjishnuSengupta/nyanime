@@ -8,10 +8,12 @@ if (process.argv.includes('dev')) {
   }
 }
 
+const isPagesStatic = process.env.CF_PAGES_STATIC === '1'
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  output: 'standalone',
-  serverExternalPackages: ['firebase-admin'],
+  output: isPagesStatic ? 'export' : 'standalone',
+  ...(isPagesStatic ? {} : { serverExternalPackages: ['firebase-admin'] }),
   experimental: {
     optimizePackageImports: ['lucide-react', 'motion', 'gsap'],
   },
@@ -20,7 +22,10 @@ const nextConfig = {
     formats: ['image/avif', 'image/webp'],
     remotePatterns: [{ protocol: 'https', hostname: '**' }],
   },
-  async headers() {
+  ...(isPagesStatic
+    ? {}
+    : {
+        async headers() {
     return [
       {
         source: '/api/:path*',
@@ -66,7 +71,8 @@ const nextConfig = {
         ],
       },
     ]
-  },
+        },
+      }),
 }
 
 export default nextConfig

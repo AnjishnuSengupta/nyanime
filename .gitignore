@@ -6,6 +6,8 @@
 # next.js
 /.next/
 /out/
+/.pages-dist/
+/.pages-stash/
 
 # production
 /build

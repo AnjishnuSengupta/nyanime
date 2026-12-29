@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { ensureCliUserDoc, getAdminFirestore, resolveCliFirebaseUid } from '@/lib/firebase-admin'
 import {
   normalizeFirestoreHistoryItem,
+  pruneTombstones,
   type RawCloudHistoryRecord,
 } from '@/lib/history-sync'
 import { resolveAnimeMetadata } from '@/lib/streaming/providers'
@@ -84,7 +85,13 @@ export async function GET(req: NextRequest) {
       }),
     )
 
-    return NextResponse.json({ success: true, history })
+    const tombstones = pruneTombstones(userData.historyTombstones)
+    const historyClearedAt =
+      typeof userData.historyClearedAt === 'number' && Number.isFinite(userData.historyClearedAt)
+        ? userData.historyClearedAt
+        : 0
+
+    return NextResponse.json({ success: true, history, tombstones, historyClearedAt })
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Internal server error'
     const status = msg.includes('FIREBASE_SERVICE_ACCOUNT') ? 503 : 500

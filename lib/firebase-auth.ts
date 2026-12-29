@@ -9,6 +9,10 @@ import {
   buildCanonicalHistoryItem,
   historyRecordMatchesTarget,
   isPlaceholderTitle,
+  pruneTombstones,
+  upsertTombstone,
+  type HistoryTombstone,
+  type RawCloudHistoryRecord,
   type WatchCategory,
 } from './history-sync'
 
@@ -47,6 +51,8 @@ export interface FirestoreUserProfile {
   watchlist: FirestoreWatchlistItem[]
   history: FirestoreHistoryItem[]
   favorites: FirestoreFavoriteItem[]
+  historyTombstones: HistoryTombstone[]
+  historyClearedAt: number
 }
 
 function formatAuthError(error: unknown, fallback: string): Error {
@@ -98,6 +104,8 @@ export async function ensureUserDocument(
       watchlist: [],
       history: [],
       favorites: [],
+      historyTombstones: [],
+      historyClearedAt: 0,
     }
     await setDoc(userRef, newDoc)
     return newDoc
@@ -113,6 +121,8 @@ export async function ensureUserDocument(
     watchlist: Array.isArray(data.watchlist) ? data.watchlist : [],
     history: Array.isArray(data.history) ? data.history : [],
     favorites: Array.isArray(data.favorites) ? data.favorites : [],
+    historyTombstones: pruneTombstones(data.historyTombstones),
+    historyClearedAt: typeof data.historyClearedAt === 'number' && Number.isFinite(data.historyClearedAt) ? data.historyClearedAt : 0,
   }
 }
 
@@ -127,6 +137,8 @@ function parseProfileSnapshot(userId: string, data: Record<string, unknown>): Fi
     watchlist: Array.isArray(data.watchlist) ? (data.watchlist as FirestoreWatchlistItem[]) : [],
     history: Array.isArray(data.history) ? (data.history as FirestoreHistoryItem[]) : [],
     favorites: Array.isArray(data.favorites) ? (data.favorites as FirestoreFavoriteItem[]) : [],
+    historyTombstones: pruneTombstones(data.historyTombstones),
+    historyClearedAt: typeof data.historyClearedAt === 'number' && Number.isFinite(data.historyClearedAt) ? data.historyClearedAt : 0,
   }
 }
 
@@ -417,6 +429,7 @@ export async function syncHistoryBatchToFirebase(
       snap.exists() && Array.isArray(snap.data().history)
         ? ([...snap.data().history] as FirestoreHistoryItem[])
         : []
+    let tombstones = snap.exists() ? pruneTombstones(snap.data().historyTombstones) : []
 
     let working = current
     for (const entry of entries) {
@@ -445,6 +458,10 @@ export async function syncHistoryBatchToFirebase(
       }
       const matching = working.filter((i) => historyRecordMatchesTarget(i, target))
       working = working.filter((i) => !historyRecordMatchesTarget(i, target))
+      const entryMs = (entry.lastWatched ?? new Date()).getTime()
+      tombstones = tombstones.filter(
+        (t) => !(historyRecordMatchesTarget(t as unknown as RawCloudHistoryRecord, target) && entryMs > t.deletedAt),
+      )
       const existing = matching[0]
 
       if (existing) {
@@ -471,9 +488,9 @@ export async function syncHistoryBatchToFirebase(
       }
     }
 
-    await setDoc(ref, { history: working.slice(0, 100) }, { merge: true })
-  } catch {
-    // Non-fatal background sync
+    await setDoc(ref, { history: working.slice(0, 100), historyTombstones: tombstones }, { merge: true })
+  } catch (err) {
+    console.warn('[syncHistoryBatchToFirebase] failed:', err)
   }
 }
 
@@ -497,22 +514,20 @@ export async function removeHistoryFromFirebase(
     const ref = doc(client.db, 'users', userId)
     const snap = await getDoc(ref)
     if (!snap.exists()) return
-    const current = Array.isArray(snap.data().history) ? (snap.data().history as FirestoreHistoryItem[]) : []
-    const next = current.filter(
-      (i) =>
-        !historyRecordMatchesTarget(i, {
-          animeId,
-          anilistId: animeId,
-          malId: extra?.malId,
-          animeSlug: extra?.animeSlug ?? `anilist::${animeId}`,
-          animeTitle: extra?.animeTitle,
-        })
-    )
-    if (next.length !== current.length) {
-      await updateDoc(ref, { history: next })
+    const data = snap.data()
+    const current = Array.isArray(data.history) ? (data.history as FirestoreHistoryItem[]) : []
+    const target = {
+      animeId,
+      anilistId: animeId,
+      malId: extra?.malId,
+      animeSlug: extra?.animeSlug ?? `anilist::${animeId}`,
+      animeTitle: extra?.animeTitle,
     }
-  } catch {
-    // Non-fatal
+    const next = current.filter((i) => !historyRecordMatchesTarget(i, target))
+    const nextTombstones = upsertTombstone(data.historyTombstones, target, Date.now())
+    await updateDoc(ref, { history: next, historyTombstones: nextTombstones })
+  } catch (err) {
+    console.warn('[removeHistoryFromFirebase] failed:', err)
   }
 }
 
@@ -522,8 +537,12 @@ export async function clearHistoryInFirebase(userId: string): Promise<void> {
     const client = await getFirebaseClient()
     if (!client) return
     const { doc, setDoc } = await import('firebase/firestore')
-    await setDoc(doc(client.db, 'users', userId), { history: [] }, { merge: true })
-  } catch {
-    // Non-fatal
+    await setDoc(
+      doc(client.db, 'users', userId),
+      { history: [], historyTombstones: [], historyClearedAt: Date.now() },
+      { merge: true },
+    )
+  } catch (err) {
+    console.warn('[clearHistoryInFirebase] failed:', err)
   }
 }

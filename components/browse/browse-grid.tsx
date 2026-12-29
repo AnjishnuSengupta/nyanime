@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { LayoutGroup, motion } from 'motion/react'
 import type { Media } from '@/lib/types'
-import { fetchPool } from '@/lib/cloud-pool'
+import { browseAnimeClient } from '@/lib/anilist-client'
+import { GENRES, SORTS } from '@/lib/catalog-constants'
 import { PosterCard, PosterSkeleton } from '@/components/anime/poster-card'
 
 export function BrowseGrid({
@@ -35,10 +36,19 @@ export function BrowseGrid({
     if (loading || !hasMore) return
     setLoading(true)
     try {
-      const next = new URLSearchParams(params.toString())
-      next.set('page', String(page + 1))
-      const res = await fetchPool(`/api/browse?${next.toString()}`, { kind: 'next-only' })
-      const data = (await res.json()) as { media?: Media[]; hasNextPage?: boolean }
+      const nextPage = page + 1
+      const scoreRaw = Number(params.get('score'))
+      const data = await browseAnimeClient({
+        q: (params.get('q') ?? '').slice(0, 80) || undefined,
+        genres: (params.get('genre') ?? '').split(',').filter((g) => GENRES.includes(g)),
+        year: Number(params.get('year')) || undefined,
+        season: params.get('season') || undefined,
+        format: params.get('format') || undefined,
+        status: params.get('status') || undefined,
+        scoreMin: Number.isFinite(scoreRaw) && scoreRaw >= 5 && scoreRaw <= 9 ? scoreRaw : undefined,
+        sort: (params.get('sort') ?? '') in SORTS ? (params.get('sort') ?? undefined) : undefined,
+        page: nextPage,
+      })
       const incoming = data.media ?? []
       setItems((prev) => {
         const seen = new Set(prev.map((m) => m.id))

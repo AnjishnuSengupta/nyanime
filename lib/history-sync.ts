@@ -593,3 +593,67 @@ export function localSnapshotsToCanonical(
 
   return [...byAnime.values()]
 }
+
+export type HistoryTombstone = {
+  animeId: number
+  anilistId?: number
+  malId?: number
+  animeSlug: string
+  animeTitle?: string
+  deletedAt: number
+}
+
+const TOMBSTONE_MAX = 100
+const TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000
+
+export function pruneTombstones(raw: unknown, now = Date.now()): HistoryTombstone[] {
+  if (!Array.isArray(raw)) return []
+  const cutoff = now - TOMBSTONE_TTL_MS
+  return raw
+    .filter((t): t is HistoryTombstone => {
+      if (!t || typeof t !== 'object') return false
+      const item = t as Partial<HistoryTombstone>
+      return typeof item.deletedAt === 'number' && Number.isFinite(item.deletedAt) && item.deletedAt >= cutoff
+    })
+    .sort((a, b) => b.deletedAt - a.deletedAt)
+    .slice(0, TOMBSTONE_MAX)
+}
+
+export function upsertTombstone(
+  existing: unknown,
+  target: { animeId: number; anilistId?: number; malId?: number; animeSlug?: string; animeTitle?: string },
+  deletedAt = Date.now(),
+): HistoryTombstone[] {
+  const list = pruneTombstones(existing, deletedAt).filter(
+    (t) => !historyRecordMatchesTarget(t as unknown as RawCloudHistoryRecord, target),
+  )
+  const anilistId = target.anilistId || (target.animeId > 0 ? target.animeId : 0)
+  const entry: HistoryTombstone = {
+    animeId: target.animeId || anilistId || target.malId || 0,
+    ...(anilistId > 0 ? { anilistId } : {}),
+    ...(target.malId && target.malId > 0 ? { malId: target.malId } : {}),
+    animeSlug: target.animeSlug || (anilistId > 0 ? `anilist::${anilistId}` : `mal::${target.malId || 0}`),
+    ...(target.animeTitle && !isPlaceholderTitle(target.animeTitle) ? { animeTitle: target.animeTitle } : {}),
+    deletedAt,
+  }
+  return [entry, ...list].slice(0, TOMBSTONE_MAX)
+}
+
+export function isEntryTombstoned(
+  entry: RawCloudHistoryRecord & { lastWatchedMs?: number; timestamp?: unknown; watchedAt?: number; updatedAt?: number },
+  tombstones: HistoryTombstone[],
+  historyClearedAt = 0,
+): boolean {
+  const entryMs =
+    Number(entry.lastWatchedMs) ||
+    Number(entry.watchedAt) ||
+    Number(entry.updatedAt) ||
+    (typeof entry.timestamp === 'number' && entry.timestamp >= 1e11 ? entry.timestamp : 0)
+  if (historyClearedAt > 0 && entryMs > 0 && entryMs <= historyClearedAt) return true
+  for (const t of tombstones) {
+    if (historyRecordMatchesTarget(entry, t)) {
+      if (!entryMs || entryMs <= t.deletedAt) return true
+    }
+  }
+  return false
+}

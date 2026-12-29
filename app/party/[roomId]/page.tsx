@@ -1,5 +1,5 @@
 import type { Metadata } from 'next'
-import { PartyRoom } from '@/components/party/party-room'
+import { PartyRoomClient } from '@/components/party/party-room-client'
 
 export const metadata: Metadata = {
   title: 'Screening Room',
@@ -8,5 +8,5 @@ export const metadata: Metadata = {
 
 export default async function PartyRoomPage({ params }: { params: Promise<{ roomId: string }> }) {
   const { roomId } = await params
-  return <PartyRoom roomId={roomId} />
+  return <PartyRoomClient initialRoomId={roomId} />
 }

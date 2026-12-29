@@ -9,12 +9,14 @@ import {
   type FirestoreUserProfile,
 } from '@/lib/firebase-auth'
 import {
+  isEntryTombstoned,
   isPlaceholderTitle,
   localSnapshotsToCanonical,
   normalizeFirestoreHistoryItem,
   reconcileHistoryRecords,
   resolveWatchedLibraryTransition,
   type CanonicalHistoryRecord,
+  type RawCloudHistoryRecord,
 } from '@/lib/history-sync'
 import {
   getUserSnapshot,
@@ -251,14 +253,44 @@ async function applyFirestoreProfile(uid: string, profile: FirestoreUserProfile,
   })
 
   const snapshot = getUserSnapshot()
-  const localCanonical = localSnapshotsToCanonical(snapshot.progress, snapshot.history)
+  const tombstones = profile.historyTombstones ?? []
+  const historyClearedAt = profile.historyClearedAt ?? 0
+
+  // Drop local progress/history entries deleted on another device (via tombstones or clear-all)
+  const filteredLocalProgress: Record<number, WatchProgress> = {}
+  for (const [k, p] of Object.entries(snapshot.progress)) {
+    const rec: RawCloudHistoryRecord & { updatedAt: number } = {
+      animeId: p.animeId,
+      anilistId: p.animeId,
+      malId: p.malId ?? undefined,
+      animeSlug: `anilist::${p.animeId}`,
+      animeTitle: p.title,
+      updatedAt: p.updatedAt,
+    }
+    if (!isEntryTombstoned(rec, tombstones, historyClearedAt)) {
+      filteredLocalProgress[Number(k)] = p
+    }
+  }
+  const filteredLocalHistory = snapshot.history.filter((h) => {
+    const rec: RawCloudHistoryRecord & { watchedAt: number } = {
+      animeId: h.anilistId || h.animeId,
+      anilistId: h.anilistId || h.animeId,
+      malId: h.malId,
+      animeSlug: `anilist::${h.anilistId || h.animeId}`,
+      animeTitle: h.title,
+      watchedAt: h.watchedAt,
+    }
+    return !isEntryTombstoned(rec, tombstones, historyClearedAt)
+  })
+
+  const localCanonical = localSnapshotsToCanonical(filteredLocalProgress, filteredLocalHistory)
   const { merged, toPush } = reconcileHistoryRecords(localCanonical, cloudRecords)
 
   const nextLibrary: Record<number, SavedAnime> = { ...snapshot.library }
-  const nextProgress: Record<number, WatchProgress> = { ...snapshot.progress }
+  const nextProgress: Record<number, WatchProgress> = { ...filteredLocalProgress }
   const historyByKey = new Map<string, HistoryEntry>()
 
-  for (const h of snapshot.history) {
+  for (const h of filteredLocalHistory) {
     historyByKey.set(h.key, h)
   }
 

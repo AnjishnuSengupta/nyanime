@@ -100,6 +100,19 @@ export default {
       }
     }
 
+    if (reqUrl.pathname === '/api/cli' || reqUrl.pathname.startsWith('/api/cli/')) {
+      // firebase-admin (@grpc/grpc-js) requires full Node.js runtime; route CLI API calls to Render.
+      try {
+        return await fetch(renderOrigin + reqUrl.pathname + reqUrl.search, {
+          method: request.method,
+          headers: forwardHeaders(request.headers, reqUrl.host),
+          body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
+        });
+      } catch {
+        return Response.json({ error: 'CLI API unreachable' }, { status: 502 });
+      }
+    }
+
     if (reqUrl.pathname === '/stream' || reqUrl.pathname.startsWith('/stream/')) {
       const rawStreamTarget = reqUrl.searchParams.get('url') || '';
       const isCfOnly = /dramahot|drama1\\.cfd|mysubsplay/i.test(rawStreamTarget);

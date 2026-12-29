@@ -81,6 +81,7 @@ export async function getNextEpisodeForId(rawId: string | number): Promise<NextE
     broadcast: null,
   }
   let resolvedMalId: number | null = null
+  let mediaStatus: string | null = null
 
   try {
     const headers = {
@@ -90,7 +91,7 @@ export async function getNextEpisodeForId(rawId: string | number): Promise<NextE
     }
     const qById = `query($id: Int) { Media(id: $id, type: ANIME) { id idMal status nextAiringEpisode { airingAt episode } } }`
     const qByMal = `query($idMal: Int) { Media(idMal: $idMal, type: ANIME) { id idMal status nextAiringEpisode { airingAt episode } } }`
-    let media: { idMal?: number; nextAiringEpisode?: { airingAt?: number; episode?: number } } | undefined
+    let media: { idMal?: number; status?: string; nextAiringEpisode?: { airingAt?: number; episode?: number } } | undefined
     const r = await providerFetch('https://graphql.anilist.co', {
       method: 'POST',
       headers,
@@ -114,6 +115,7 @@ export async function getNextEpisodeForId(rawId: string | number): Promise<NextE
       }
     }
     if (media?.idMal) resolvedMalId = media.idMal
+    if (media?.status) mediaStatus = media.status
     if (media?.nextAiringEpisode?.airingAt) {
       result.nextEpisode = media.nextAiringEpisode.episode ?? null
       result.airingAt = media.nextAiringEpisode.airingAt
@@ -123,11 +125,12 @@ export async function getNextEpisodeForId(rawId: string | number): Promise<NextE
     // Fall back to Jikan below
   }
 
+  const isFinished = mediaStatus === 'FINISHED'
   const jikanLookupId = resolvedMalId || anilistId
-  if (!result.airingAt && jikanLookupId) {
+  if (!isFinished && !result.airingAt && jikanLookupId) {
     try {
       const jr = await providerFetch(`https://api.jikan.moe/v4/anime/${jikanLookupId}`, {
-        timeoutMs: 5000,
+        timeoutMs: 3000,
       })
       if (jr.ok) {
         const jd = (await jr.json()) as {
@@ -147,10 +150,10 @@ export async function getNextEpisodeForId(rawId: string | number): Promise<NextE
     } catch {
       // Ignore
     }
-  } else if (jikanLookupId && !result.broadcast) {
+  } else if (!isFinished && jikanLookupId && !result.broadcast) {
     try {
       const jr = await providerFetch(`https://api.jikan.moe/v4/anime/${jikanLookupId}`, {
-        timeoutMs: 5000,
+        timeoutMs: 3000,
       })
       if (jr.ok) {
         const jd = (await jr.json()) as { data?: { broadcast?: { string?: string } } }

@@ -29,8 +29,11 @@ export async function GET(
   const malId = sp.get('malId') || undefined
   const totalEpisodes = sp.get('totalEpisodes') || undefined
 
-  const safeEpisode = episode && isPositiveIntString(episode) ? episode : ''
-  const epNum = parseInt(safeEpisode || episode || '1', 10) || 1
+  if (episode !== null && episode.trim() !== '' && !isPositiveIntString(episode.trim())) {
+    return NextResponse.json({ error: 'Invalid episode parameter' }, { status: 400 })
+  }
+  const safeEpisode = episode && isPositiveIntString(episode.trim()) ? episode.trim() : ''
+  const epNum = parseInt(safeEpisode || '1', 10) || 1
 
   try {
     const meta = await resolveAnimeMetadata(anilistId, {

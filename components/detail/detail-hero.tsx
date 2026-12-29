@@ -294,6 +294,7 @@ export function DetailHero({ media, paragraphs, firstEpisode }: { media: Media; 
             {watchHref && watchText ? (
               <Link
                 href={watchHref}
+                prefetch={false}
                 className="press flex h-12 items-center justify-center gap-2 rounded-md bg-blueline px-6 font-medium text-[var(--on-blueline)] hover:bg-blueline/90"
               >
                 <Play className="size-4 fill-current" aria-hidden />

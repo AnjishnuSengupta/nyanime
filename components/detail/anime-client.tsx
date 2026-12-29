@@ -163,9 +163,7 @@ export function AnimeClient({ initialId }: { initialId?: number }) {
               <Relations relations={media.relations.edges} recommendations={recommendations} />
             </section>
           ) : null}
-          <section id="comments" aria-label="Comments" className="scroll-mt-32">
-            <CommentsSection animeId={media.id} />
-          </section>
+          <CommentsSection animeId={media.id} />
         </div>
       </div>
     </PageTransition>

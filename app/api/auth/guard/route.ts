@@ -7,7 +7,7 @@ export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 const ALLOWED_ACTIONS = new Set(['signin', 'signup', 'reset'])
-const DEFAULT_PROD_HOSTNAMES = ['www.nyanime.qd.je', 'nyanime.qd.je', 'nyanime-v2.vercel.app']
+const DEFAULT_PROD_HOSTNAMES = ['www.nyanime.qd.je', 'nyanime.qd.je']
 const DEV_HOSTNAMES = ['localhost', '127.0.0.1']
 
 async function hasValidMx(domain: string): Promise<'valid' | 'missing' | 'unknown'> {

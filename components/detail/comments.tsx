@@ -255,7 +255,7 @@ export function CommentsSection({ animeId }: { animeId: number }) {
   }
 
   return (
-    <section id="comments" className="flex scroll-mt-24 flex-col gap-5">
+    <section id="comments" aria-label="Comments" className="flex scroll-mt-32 flex-col gap-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div className="flex items-center gap-2.5">
           <MessageSquare className="size-4 text-blueline" aria-hidden />

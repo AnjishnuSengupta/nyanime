@@ -73,6 +73,7 @@ export function HomeClient({
   if (!home) {
     return (
       <PageTransition>
+        <h1 className="sr-only">NyAnime — Ad-Free Anime Streaming &amp; Airing Schedule</h1>
         <div className="min-h-[70dvh] w-full bg-ink-0 pt-20">
           <div className="skeleton mx-auto h-[58dvh] max-h-[620px] w-full max-w-[1536px] rounded-none md:rounded-xl" />
         </div>
@@ -109,6 +110,7 @@ export function HomeClient({
 
   return (
     <PageTransition>
+      <h1 className="sr-only">NyAnime — Ad-Free Anime Streaming &amp; Airing Schedule</h1>
       <CelStackSpotlight items={fallbackSpotlight} />
 
       <div className="relative mx-auto flex max-w-[1536px] flex-col gap-20 px-4 pt-12 md:gap-28 md:px-8">

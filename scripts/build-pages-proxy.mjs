@@ -11,23 +11,21 @@ if (fs.existsSync(publicDir)) {
   fs.cpSync(publicDir, outDir, { recursive: true })
 }
 
-// Exclude static public files and static build chunks from invoking _worker.js
+// Exclude only static files copied from public/ from invoking _worker.js.
+// Dynamic/build assets (/_next/static/*, /robots.txt, /sitemap.xml) are served by
+// NYANIME_WORKER and cached aggressively at the edge via caches.default.
 const routesConfig = {
   version: 1,
   include: ['/*'],
   exclude: [
-    '/_next/static/*',
     '/screenshots/*',
     '/icon*',
     '/apple-icon*',
-    '/favicon.ico',
     '/og-image.png',
     '/placeholder*',
     '/manifest.webmanifest',
     '/sw.js',
     '/instagram-badge.svg',
-    '/robots.txt',
-    '/sitemap.xml',
   ],
 }
 fs.writeFileSync(path.join(outDir, '_routes.json'), JSON.stringify(routesConfig, null, 2), 'utf8')
@@ -146,7 +144,7 @@ export default {
 
       if (edgeCache && cacheKey && upstream.status === 200) {
         const cachedHeaders = new Headers(upstream.headers);
-        cachedHeaders.set('Cache-Control', 'public, max-age=' + cacheTtl);
+        cachedHeaders.set('Cache-Control', isImmutable ? 'public, max-age=31536000, immutable' : 'public, max-age=' + cacheTtl);
         const cloneForCache = new Response(upstream.clone().body, {
           status: upstream.status,
           statusText: upstream.statusText,
@@ -169,14 +167,14 @@ fs.writeFileSync(path.join(outDir, '_worker.js'), workerSource, 'utf8')
 
 // Fail-open static SPA shell (served at 0 Worker invocations if Cloudflare Workers daily limit is exceeded
 // while deployment_configs.fail_open === true). Keeps /, /browse, /anime/:id, and /watch/:id/:ep
-// functional using Vercel, Render, AniList, and Kitsu directly from the browser.
+// functional using Stream Edge, Render, AniList, and ani.zip directly from the browser.
 const failOpenHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>NyAnime</title>
-  <link rel="icon" href="/favicon.ico" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <style>
     :root { color-scheme: dark; --bg: #0d1014; --card: #151a22; --border: #27303d; --text: #f1efe9; --muted: #98a2b3; --accent: #5b8cff; }
     * { box-sizing: border-box; }
@@ -536,4 +534,4 @@ const failOpenHtml = `<!DOCTYPE html>
 `;
 fs.writeFileSync(path.join(outDir, 'index.html'), failOpenHtml, 'utf8')
 fs.writeFileSync(path.join(outDir, '404.html'), failOpenHtml, 'utf8')
-console.log('Generated Cloudflare Pages edge-to-Vercel router and fail-open shell in .pages-dist/')
+console.log('Generated Cloudflare Pages router and fail-open shell in .pages-dist/')

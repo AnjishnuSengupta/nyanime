@@ -1,7 +1,6 @@
 'use client'
 
 export const CLOUD_ORIGINS = {
-  vercel: 'https://nyanime-v2.vercel.app',
   render: 'https://nyanime-5nwv.onrender.com',
   cfStreamEdge: 'https://nyanime-stream-edge.anjishnusengupta947.workers.dev',
   cfWatchParty: 'https://nyanime-watch-party.anjishnusengupta947.workers.dev',
@@ -81,9 +80,8 @@ export function getStreamProxyOrigins(): string[] {
     new Set([
       ...extraRelays,
       ...(configured ? [configured] : []),
-      CLOUD_ORIGINS.vercel,
-      CLOUD_ORIGINS.render,
       CLOUD_ORIGINS.cfStreamEdge,
+      CLOUD_ORIGINS.render,
     ])
   )
 
@@ -119,16 +117,16 @@ export async function fetchPool(
     warmRenderBackend()
     const pair =
       renderWarm && isOriginHealthy(CLOUD_ORIGINS.render) && rrCounter++ % 2 === 1
-        ? [CLOUD_ORIGINS.render, CLOUD_ORIGINS.vercel]
-        : [CLOUD_ORIGINS.vercel, CLOUD_ORIGINS.render]
+        ? [CLOUD_ORIGINS.render, '']
+        : ['', CLOUD_ORIGINS.render]
     for (const o of [...extraRelays, ...pair]) {
-      if (isOriginHealthy(o) && !origins.includes(o)) origins.push(o)
+      if ((!o || isOriginHealthy(o)) && !origins.includes(o)) origins.push(o)
     }
-  } else if (isOriginHealthy(CLOUD_ORIGINS.vercel)) {
-    origins.push(CLOUD_ORIGINS.vercel)
+  } else {
+    origins.push('')
   }
 
-  // Last-resort same-origin fallback (e.g. strict cross-origin content blockers)
+  // Last-resort same-origin fallback
   if (!origins.includes('')) {
     origins.push('')
   }
@@ -142,7 +140,7 @@ export async function fetchPool(
     }
     try {
       const res = await fetch(`${origin}${cleanPath}`, fetchInit)
-      if (res.status >= 500 || res.status === 429) {
+      if (res.status >= 500 || res.status === 429 || res.status === 402) {
         if (origin) markOriginUnhealthy(origin)
         lastResponse = res
         continue
@@ -161,6 +159,5 @@ export async function fetchPool(
 
 export function getMediaProxyFallbackUrl(originalSrc: string): string {
   const encoded = encodeURIComponent(originalSrc)
-  if (isLocalBrowser()) return `/api/media?src=${encoded}`
-  return `${CLOUD_ORIGINS.vercel}/api/media?src=${encoded}`
+  return `/api/media?src=${encoded}`
 }

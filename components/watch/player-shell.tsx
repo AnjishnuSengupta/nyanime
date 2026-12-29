@@ -477,7 +477,7 @@ export function PlayerShell({
   const availableTracks = useMemo(() => {
     if (!currentSource || isEmbed) return []
     const subtitleOrigin =
-      activeProxyOrigin === CLOUD_ORIGINS.render ? CLOUD_ORIGINS.vercel : activeProxyOrigin
+      activeProxyOrigin === CLOUD_ORIGINS.render ? CLOUD_ORIGINS.cfStreamEdge : activeProxyOrigin
     const labelCounts = new Map<string, number>()
     const seenUrls = new Set<string>()
     const unique: Array<{ lang: string; src: string }> = []

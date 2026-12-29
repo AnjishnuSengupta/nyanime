@@ -37,7 +37,7 @@ fs.writeFileSync(path.join(outDir, '_routes.json'), JSON.stringify(routesConfig,
 // - caches.default Edge Cache for HTML & public GET APIs (cuts SSR/API invocations & DB hits)
 // - apex nyanime.qd.je -> https://www.nyanime.qd.je (308 redirect)
 // - /stream* fallback -> direct 307 redirect to multi-cloud pool (zero 2x Worker chains)
-const workerSource = `const DEFAULT_VERCEL_ORIGIN = 'https://nyanime-v2.vercel.app';
+const workerSource = `const DEFAULT_CF_WORKER_ORIGIN = 'https://nyanime-v2.anjishnusengupta947.workers.dev';
 const DEFAULT_RENDER_ORIGIN = 'https://nyanime-5nwv.onrender.com';
 const DEFAULT_STREAM_ORIGIN = 'https://nyanime-stream-edge.anjishnusengupta947.workers.dev';
 const DEFAULT_PARTY_ORIGIN = 'https://nyanime-watch-party.anjishnusengupta947.workers.dev';
@@ -64,7 +64,7 @@ export default {
       return Response.redirect('https://www.nyanime.qd.je' + reqUrl.pathname + reqUrl.search, 308);
     }
 
-    const vercelOrigin = (env.VERCEL_ORIGIN || DEFAULT_VERCEL_ORIGIN).replace(/\\/+$/, '');
+    const cfWorkerOrigin = (env.CF_WORKER_ORIGIN || DEFAULT_CF_WORKER_ORIGIN).replace(/\\/+$/, '');
     const renderOrigin = (env.RENDER_ORIGIN || DEFAULT_RENDER_ORIGIN).replace(/\\/+$/, '');
     const streamOrigin = (env.STREAM_ORIGIN || DEFAULT_STREAM_ORIGIN).replace(/\\/+$/, '');
     const partyOrigin = (env.PARTY_ORIGIN || DEFAULT_PARTY_ORIGIN).replace(/\\/+$/, '');
@@ -88,10 +88,10 @@ export default {
     }
 
     if (reqUrl.pathname === '/stream' || reqUrl.pathname.startsWith('/stream/')) {
-      // Offload legacy same-origin /stream hits to Vercel (subtitles/vtt or even hash) or Render via 307
+      // Offload /stream hits directly to CF Stream Edge worker or Render relay (zero Vercel dependency)
       const rawStreamTarget = reqUrl.searchParams.get('url') || '';
-      const isSubtitle = /\\.(?:vtt|srt)(?:\\?|$)/i.test(rawStreamTarget);
-      const targetBase = isSubtitle || rawStreamTarget.length % 2 === 0 ? vercelOrigin : renderOrigin;
+      const isCfOnly = /dramahot|drama1\\.cfd|mysubsplay/i.test(rawStreamTarget);
+      const targetBase = isCfOnly || rawStreamTarget.length % 2 === 0 ? streamOrigin : renderOrigin;
       return Response.redirect(targetBase + reqUrl.pathname + reqUrl.search, 307);
     }
 
@@ -123,28 +123,20 @@ export default {
     }
 
     try {
-      const target = vercelOrigin + reqUrl.pathname + reqUrl.search;
-      let cfCache;
-      if (cacheTtl > 0) {
-        cfCache = { cacheEverything: true, cacheTtlByStatus: { '200-299': cacheTtl } };
-      }
-
-      const upstream = await fetch(target, {
-        method: request.method,
-        headers: forwardHeaders(request.headers, reqUrl.host),
-        body: isGet || request.method === 'HEAD' ? undefined : request.body,
-        redirect: 'manual',
-        ...(cfCache ? { cf: cfCache } : {}),
-      });
-
-      if (upstream.status >= 502 && env.NYANIME_WORKER) {
-        return env.NYANIME_WORKER.fetch(request);
-      }
+      // Primary: direct Cloudflare Service Binding to nyanime-v2 OpenNext Worker (zero Vercel dependency)
+      const upstream = env.NYANIME_WORKER
+        ? await env.NYANIME_WORKER.fetch(request)
+        : await fetch(cfWorkerOrigin + reqUrl.pathname + reqUrl.search, {
+            method: request.method,
+            headers: forwardHeaders(request.headers, reqUrl.host),
+            body: isGet || request.method === 'HEAD' ? undefined : request.body,
+            redirect: 'manual',
+          });
 
       const loc = upstream.headers.get('location');
-      if (loc && loc.startsWith(vercelOrigin)) {
+      if (loc && loc.startsWith(cfWorkerOrigin)) {
         const patched = new Headers(upstream.headers);
-        patched.set('location', reqUrl.origin + loc.slice(vercelOrigin.length));
+        patched.set('location', reqUrl.origin + loc.slice(cfWorkerOrigin.length));
         return new Response(upstream.body, {
           status: upstream.status,
           statusText: upstream.statusText,
@@ -167,8 +159,7 @@ export default {
 
       return upstream;
     } catch {
-      if (env.NYANIME_WORKER) return env.NYANIME_WORKER.fetch(request);
-      return new Response('Upstream origin unreachable', { status: 502 });
+      return new Response('Service temporarily unavailable', { status: 502 });
     }
   },
 };
@@ -229,7 +220,7 @@ const failOpenHtml = `<!DOCTYPE html>
   </main>
   <script>
     (function () {
-      var VERCEL = 'https://nyanime-v2.vercel.app';
+      var STREAM_EDGE = 'https://nyanime-stream-edge.anjishnusengupta947.workers.dev';
       var RENDER = 'https://nyanime-5nwv.onrender.com';
       var ANILIST = 'https://graphql.anilist.co';
       var path = window.location.pathname || '/';
@@ -256,14 +247,6 @@ const failOpenHtml = `<!DOCTYPE html>
       }
 
       async function fetchBrowse(q) {
-        try {
-          var url = VERCEL + '/api/browse' + (q ? '?q=' + encodeURIComponent(q) : '?sort=trending');
-          var r = await fetch(url);
-          if (r.ok) {
-            var d = await r.json();
-            if (Array.isArray(d.media) && d.media.length) return d.media;
-          }
-        } catch (e) {}
         var gql = q
           ? 'query($q:String){Page(perPage:24){media(type:ANIME,search:$q,sort:[SEARCH_MATCH],isAdult:false){id idMal title{english romaji} coverImage{large} episodes seasonYear averageScore}}}'
           : 'query{Page(perPage:24){media(type:ANIME,sort:[TRENDING_DESC],isAdult:false){id idMal title{english romaji} coverImage{large} episodes seasonYear averageScore}}}';
@@ -309,7 +292,7 @@ const failOpenHtml = `<!DOCTYPE html>
         }
         if (nextEp > 0 || maxSched > 0) return Math.max(nextEp, maxSched);
         try {
-          var er = await fetch(VERCEL + '/api/anime/' + encodeURIComponent(id) + '/episodes');
+          var er = await fetch(RENDER + '/api/anime/' + encodeURIComponent(id) + '/episodes');
           if (er.ok) {
             var ej = await er.json();
             if (Array.isArray(ej.episodes) && ej.episodes.length) return ej.episodes.length;
@@ -397,8 +380,8 @@ const failOpenHtml = `<!DOCTYPE html>
 
         var sources = [];
         var endpoints = [
-          VERCEL + '/api/anime/' + encodeURIComponent(id) + '/playback?' + qs,
-          RENDER + '/api/anime/' + encodeURIComponent(id) + '/playback?' + qs
+          RENDER + '/api/anime/' + encodeURIComponent(id) + '/playback?' + qs,
+          '/api/anime/' + encodeURIComponent(id) + '/playback?' + qs
         ];
         function encHeaders(h) {
           if (!h || typeof h !== 'object' || !Object.keys(h).length) return '';
@@ -416,7 +399,7 @@ const failOpenHtml = `<!DOCTYPE html>
           if (u.startsWith('/')) return origin + u;
           if (u.indexOf('/stream?url=') !== -1) {
             try {
-              var p = new URL(u, VERCEL);
+              var p = new URL(u, STREAM_EDGE);
               var inner = p.searchParams.get('url');
               var h = p.searchParams.get('h');
               if (inner) return origin + '/stream?url=' + encodeURIComponent(inner) + (h ? '&h=' + encodeURIComponent(h) : '');
@@ -432,8 +415,8 @@ const failOpenHtml = `<!DOCTYPE html>
             if (r.ok) {
               var j = await r.json();
               if (Array.isArray(j.sources) && j.sources.length) {
-                var primaryOrigin = i === 0 ? VERCEL : RENDER;
-                var backupOrigin = i === 0 ? RENDER : VERCEL;
+                var primaryOrigin = STREAM_EDGE;
+                var backupOrigin = RENDER;
                 var rootSubs = Array.isArray(j.tracks) ? j.tracks : (j.tracks && Array.isArray(j.tracks.tracks) ? j.tracks.tracks : []);
                 j.sources.forEach(function (s, idx) {
                   var u = String(s.url || '');

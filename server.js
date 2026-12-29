@@ -2277,6 +2277,7 @@ async function handleCliSyncWatch(req, res) {
       animeTitle,
       episodeNum,
       malId: providedMalId,
+      anilistId: providedAnilistId,
       category,
       watchTime,
       duration,
@@ -2284,15 +2285,22 @@ async function handleCliSyncWatch(req, res) {
       progress: providedProgress,
     } = req.body || {};
 
-    if (typeof animeSlug !== 'string' || typeof animeTitle !== 'string' || !animeSlug.trim() || !animeTitle.trim()) {
+    const parsedAnilistId = parseInt(providedAnilistId, 10) || 0;
+    const effectiveSlug = typeof animeSlug === 'string' && animeSlug.trim()
+      ? animeSlug.trim()
+      : parsedAnilistId > 0
+      ? `anilist::${parsedAnilistId}`
+      : (parseInt(providedMalId, 10) > 0 ? `mal::${parseInt(providedMalId, 10)}` : '');
+
+    if (!effectiveSlug || typeof animeTitle !== 'string' || !animeTitle.trim()) {
       return res.status(400).json({ error: 'Missing required fields: animeSlug, animeTitle' });
     }
-    if (animeSlug.length > 300 || animeTitle.length > 300) {
+    if (effectiveSlug.length > 300 || animeTitle.length > 300) {
       return res.status(400).json({ error: 'Field length exceeds maximum allowed' });
     }
 
     const resolvedMeta = await resolveCliAnimeMetadata({
-      animeSlug,
+      animeSlug: effectiveSlug,
       animeTitle,
       providedMalId,
     });
@@ -2349,11 +2357,37 @@ async function handleCliSyncWatch(req, res) {
       history.unshift(newEntry);
     }
 
+    const TOMBSTONE_MAX = 100;
+    const TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+    const incomingSlug = String(resolvedMeta.animeSlug || '').toLowerCase();
+    const anilistSlugNum = Number((incomingSlug.match(/^anilist::(\d+)$/) || [])[1]) || 0;
+    const nextTombstones = (Array.isArray(userData.historyTombstones) ? userData.historyTombstones : [])
+      .filter((t) => {
+        if (!t || typeof t !== 'object') return false;
+        const dAt = Number(t.deletedAt) || 0;
+        if (!dAt || dAt < nowMs - TOMBSTONE_TTL_MS) return false;
+        const tSlug = String(t.animeSlug || '').toLowerCase();
+        const matches =
+          (incomingSlug && tSlug === incomingSlug) ||
+          (anilistSlugNum > 0 && (Number(t.anilistId) === anilistSlugNum || Number(t.animeId) === anilistSlugNum)) ||
+          (animeId > 0 && (Number(t.malId) === animeId || Number(t.animeId) === animeId));
+        return !(matches && nowMs > dAt);
+      })
+      .sort((a, b) => Number(b.deletedAt) - Number(a.deletedAt))
+      .slice(0, TOMBSTONE_MAX);
+
     history = history.slice(0, 100);
-    await userRef.update({ history });
+    await userRef.update({ history, historyTombstones: nextTombstones });
 
     console.log(`[cli-sync] Successfully synced: ${resolvedMeta.animeTitle} ep ${episodeId} (malId: ${animeId})`);
-    return res.json({ success: true, message: 'Watch history synced', malId: animeId, animeSlug: resolvedMeta.animeSlug });
+    return res.json({
+      success: true,
+      message: 'Watch history synced',
+      ...(anilistSlugNum > 0 ? { anilistId: anilistSlugNum } : {}),
+      malId: animeId,
+      animeSlug: resolvedMeta.animeSlug,
+    });
   } catch (error) {
     console.error('[cli-sync] Error:', error);
     return res.status(500).json({ error: 'Internal server error' });
@@ -3258,13 +3292,31 @@ app.get('/api/cli/history', async (req, res) => {
           ? item.lastWatched.toDate()
           : new Date(item.lastWatched || Date.now());
         const lastWatchedMs = Number.isFinite(lastWatchedDate.getTime()) ? lastWatchedDate.getTime() : Date.now();
-        const numericId = Number(item.animeId) || 0;
+        let numericId = Number(item.animeId) || 0;
 
         let animeSlug = typeof item.animeSlug === 'string' ? item.animeSlug.trim() : '';
         let animeTitle = typeof item.animeTitle === 'string' ? item.animeTitle.trim() : '';
         let totalEpisodes = Number(item.totalEpisodes) || 0;
 
-        if (numericId > 0 && (!animeSlug || !animeTitle)) {
+        const anilistSlugMatch = animeSlug.match(/^anilist::(\d+)$/i);
+        const anilistSlugId = anilistSlugMatch ? parseInt(anilistSlugMatch[1], 10) : 0;
+
+        if (anilistSlugId > 0 && (numericId <= 0 || numericId === anilistSlugId || !animeTitle)) {
+          const resolved = await resolveCliAnimeMetadata({
+            animeSlug,
+            animeTitle,
+            providedMalId: 0,
+          }).catch(() => null);
+          if (resolved?.malId) {
+            numericId = resolved.malId;
+          }
+          if (resolved?.animeSlug) {
+            animeSlug = resolved.animeSlug;
+          }
+          if (!animeTitle && resolved?.animeTitle) {
+            animeTitle = resolved.animeTitle;
+          }
+        } else if (numericId > 0 && (!animeSlug || !animeTitle)) {
           const meta = await resolveAnimeMetadata(numericId, { malId: numericId }).catch(() => null);
           if (meta) {
             if (!animeSlug) {
@@ -3299,7 +3351,17 @@ app.get('/api/cli/history', async (req, res) => {
       })
     );
 
-    return res.json({ success: true, history });
+    const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
+    const tombstones = (Array.isArray(userData.historyTombstones) ? userData.historyTombstones : [])
+      .filter((t) => t && typeof t === 'object' && Number(t.deletedAt) >= cutoff)
+      .sort((a, b) => Number(b.deletedAt) - Number(a.deletedAt))
+      .slice(0, 100);
+    const historyClearedAt =
+      typeof userData.historyClearedAt === 'number' && Number.isFinite(userData.historyClearedAt)
+        ? userData.historyClearedAt
+        : 0;
+
+    return res.json({ success: true, history, tombstones, historyClearedAt });
   } catch (error) {
     console.error('[cli-history] Error:', error);
     return res.status(500).json({ error: 'Internal server error' });
@@ -3319,8 +3381,14 @@ app.delete('/api/cli/history/:animeId', async (req, res) => {
       return res.status(401).json({ error: 'Missing or invalid authentication credentials' });
     }
 
-    const rawTarget = String(req.params.animeId || '').trim();
-    const numericTarget = Number(rawTarget);
+    const rawTarget = decodeURIComponent(String(req.params.animeId || '')).trim();
+    const targetLower = rawTarget.toLowerCase();
+    const anilistMatch = targetLower.match(/^anilist::(\d+)$/);
+    const malMatch = targetLower.match(/^mal::(\d+)$/);
+    const targetAnilist = anilistMatch ? Number(anilistMatch[1]) : 0;
+    const targetMal = malMatch ? Number(malMatch[1]) : 0;
+    const numericTarget = Number(rawTarget) || 0;
+
     const db = getDb();
     const userRef = db.collection('users').doc(firebaseUid);
     const userDoc = await userRef.get();
@@ -3329,19 +3397,52 @@ app.delete('/api/cli/history/:animeId', async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    const currentHistory = Array.isArray(userDoc.data()?.history) ? userDoc.data().history : [];
-    const filtered = currentHistory.filter((item) => {
-      if (Number.isFinite(numericTarget) && numericTarget > 0 && Number(item.animeId) === numericTarget) {
-        return false;
+    const userData = userDoc.data() || {};
+    const currentHistory = Array.isArray(userData.history) ? userData.history : [];
+    const matchesItem = (item) => {
+      if (!item || typeof item !== 'object') return false;
+      const itemSlug = String(item.animeSlug || '').trim().toLowerCase();
+      const itemAnilist = Number(item.anilistId) || Number((itemSlug.match(/^anilist::(\d+)$/) || [])[1]) || 0;
+      const itemMal = Number(item.malId) || Number((itemSlug.match(/^mal::(\d+)$/) || [])[1]) || 0;
+      const itemNum = Number(item.animeId) || 0;
+      if (targetLower && itemSlug === targetLower) return true;
+      if (targetAnilist > 0 && (itemAnilist === targetAnilist || itemSlug === `anilist::${targetAnilist}` || itemNum === targetAnilist)) return true;
+      if (targetMal > 0 && (itemMal === targetMal || itemSlug === `mal::${targetMal}` || itemNum === targetMal)) return true;
+      if (numericTarget > 0) {
+        if (itemNum === numericTarget || itemAnilist === numericTarget || itemMal === numericTarget) return true;
+        if (itemSlug === `anilist::${numericTarget}` || itemSlug === `mal::${numericTarget}`) return true;
       }
-      if (rawTarget && item.animeSlug === rawTarget) {
-        return false;
-      }
-      return true;
-    });
+      return false;
+    };
 
-    await userRef.update({ history: filtered });
-    return res.json({ success: true });
+    const removed = currentHistory.filter(matchesItem);
+    const filtered = currentHistory.filter((item) => !matchesItem(item));
+
+    const nowMs = Date.now();
+    const cutoff = nowMs - 90 * 24 * 60 * 60 * 1000;
+    const firstRemoved = removed[0] || {};
+    const removedSlug = String(firstRemoved.animeSlug || '').trim();
+    const resolvedAnilist =
+      targetAnilist ||
+      Number(firstRemoved.anilistId) ||
+      Number((removedSlug.toLowerCase().match(/^anilist::(\d+)$/) || [])[1]) ||
+      0;
+    const resolvedMal = targetMal || Number(firstRemoved.malId) || Number(firstRemoved.animeId) || 0;
+    const tombstone = {
+      animeId: resolvedAnilist || resolvedMal || numericTarget,
+      ...(resolvedAnilist > 0 ? { anilistId: resolvedAnilist } : {}),
+      ...(resolvedMal > 0 ? { malId: resolvedMal } : {}),
+      animeSlug: removedSlug || (targetAnilist ? `anilist::${targetAnilist}` : targetMal ? `mal::${targetMal}` : `anilist::${numericTarget}`),
+      ...(firstRemoved.animeTitle ? { animeTitle: String(firstRemoved.animeTitle) } : {}),
+      deletedAt: nowMs,
+    };
+
+    const existingTombstones = (Array.isArray(userData.historyTombstones) ? userData.historyTombstones : [])
+      .filter((t) => t && typeof t === 'object' && Number(t.deletedAt) >= cutoff && !matchesItem(t));
+    const nextTombstones = [tombstone, ...existingTombstones].slice(0, 100);
+
+    await userRef.update({ history: filtered, historyTombstones: nextTombstones });
+    return res.json({ success: true, removed: removed.length });
   } catch (error) {
     console.error('[cli-history-delete] Error:', error);
     return res.status(500).json({ error: 'Internal server error' });

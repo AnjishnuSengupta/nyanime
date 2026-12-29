@@ -103,7 +103,7 @@ export default {
     const hasActionHeader = request.headers.has('next-action');
     const isRscPrefetch = request.headers.has('rsc') || reqUrl.searchParams.has('_rsc');
 
-    const cacheTtl = isImmutable
+    const cacheTtl = isGet && isImmutable
       ? 31536000
       : isGet && PUBLIC_API_CACHE_RE.test(reqUrl.pathname)
       ? 180
@@ -112,8 +112,10 @@ export default {
       : 0;
 
     const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
-    const rscVariant = isRscPrefetch ? (reqUrl.search ? '&' : '?') + '_cf_rsc=1' : '';
-    const cacheKey = cacheTtl > 0 ? new Request(reqUrl.origin + reqUrl.pathname + reqUrl.search + rscVariant, { method: 'GET' }) : null;
+    const rscVariant = isRscPrefetch ? '&_cf_rsc=1' : '';
+    const cacheKey = cacheTtl > 0
+      ? new Request(reqUrl.origin + reqUrl.pathname + reqUrl.search + (reqUrl.search ? '&' : '?') + '_cf_cv=2' + rscVariant, { method: 'GET' })
+      : null;
 
     if (edgeCache && cacheKey) {
       const hit = await edgeCache.match(cacheKey);
@@ -142,7 +144,7 @@ export default {
         });
       }
 
-      if (edgeCache && cacheKey && upstream.status === 200) {
+      if (edgeCache && cacheKey && isGet && upstream.status === 200 && upstream.headers.get('content-length') !== '0') {
         const cachedHeaders = new Headers(upstream.headers);
         cachedHeaders.set('Cache-Control', isImmutable ? 'public, max-age=31536000, immutable' : 'public, max-age=' + cacheTtl);
         const cloneForCache = new Response(upstream.clone().body, {

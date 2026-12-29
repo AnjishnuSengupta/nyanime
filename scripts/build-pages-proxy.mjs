@@ -20,11 +20,13 @@ if (fs.existsSync(publicDir)) {
 }
 
 // 3. Native Cloudflare Pages edge rewrites (0 Worker invocations!) for dynamic frontend routes.
+// Extensionless targets prevent Cloudflare pretty-URL 308 redirects, and named params ensure
+// /watch/:id/:ep matches before /watch/:id.
 const redirects = [
-  '/anime/* /anime/view.html 200',
-  '/watch/*/* /watch/episode.html 200',
-  '/watch/* /watch/redirect.html 200',
-  '/party/* /party/room.html 200',
+  '/anime/:id /anime/view 200',
+  '/watch/:id/:ep /watch/episode 200',
+  '/watch/:id /watch/redirect 200',
+  '/party/:roomId /party/room 200',
 ].join('\n') + '\n'
 fs.writeFileSync(path.join(outDir, '_redirects'), redirects, 'utf8')
 
